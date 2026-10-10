@@ -3,7 +3,6 @@ package service
 import (
 	"errors"
 	"fmt"
-	"log"
 	"strconv"
 	"strings"
 	"sync"
@@ -11,41 +10,73 @@ import (
 
 	"v2ray-server/internal/config"
 	"v2ray-server/internal/constants"
-	"v2ray-server/internal/dto"
 	"v2ray-server/internal/model"
 	"v2ray-server/internal/repository"
 	"v2ray-server/pkg/speedtest"
 	"v2ray-server/pkg/types"
+	"v2ray-server/pkg/xray"
 )
+
+// NodeInfo 是 model.Node 的服务层投影，补充 ProtocolLabel 等派生字段。
+type NodeInfo struct {
+	ID             uint            `json:"id"`
+	SubscriptionID uint            `json:"subscription_id"`
+	Name           string          `json:"name"`
+	Protocol       string          `json:"protocol"`
+	ProtocolLabel  string          `json:"protocol_label"`
+	Address        string          `json:"address"`
+	Port           int             `json:"port"`
+	RawURL         string          `json:"raw_url"`
+	Transport      types.Transport `json:"transport"`
+	Latency        int64           `json:"latency"`
+	CreatedAt      time.Time       `json:"created_at"`
+	UpdatedAt      time.Time       `json:"updated_at"`
+}
+
+// NodeSpeedTestStatus 是节点测速任务的当前状态。
+type NodeSpeedTestStatus struct {
+	Running    bool               `json:"running"`
+	Progress   *OperationProgress `json:"progress,omitempty"`
+	StartedAt  string             `json:"started_at,omitempty"`
+	FinishedAt string             `json:"finished_at,omitempty"`
+	Error      string             `json:"error,omitempty"`
+}
+
+// NodeSummary 按延迟状态统计节点数量。
+type NodeSummary struct {
+	All       int64 `json:"all"`
+	Available int64 `json:"available"`
+	Pending   int64 `json:"pending"`
+	Timeout   int64 `json:"timeout"`
+}
+
+// ProtocolOption 是协议筛选的下拉选项。
+type ProtocolOption struct {
+	Value string `json:"value"`
+	Label string `json:"label"`
+}
 
 type NodeService struct {
 	repo      *repository.NodeRepository
 	speedTest *speedtest.SpeedTest
 	xraySvc   *XrayService
 	cfg       *config.State
-	logger    *LogService
+	speedLog  *TaggedLogger
 	speedMu   sync.Mutex
-	speedJob  *nodeSpeedTestJob
+	speedBus  *ProgressBus
 }
 
-const (
-	progressChanBuffer       = 100
-	batchProgressStepNode    = 10
-	batchProgressStepPercent = 10
-)
+const progressChanBuffer = 100
+
+// speedResultFlushInterval 测速结果增量落库间隔。
+const speedResultFlushInterval = 3 * time.Second
+
+// progressTypeNode 是节点测速进度事件的类型标识。
+const progressTypeNode = "node_speedtest"
 
 type NodeSpeedTestSelection struct {
 	IDs    []uint
 	Filter model.NodeFilter
-}
-
-type nodeSpeedTestJob struct {
-	running      bool
-	lastProgress *dto.OperationProgress
-	targetNodes  []dto.NodeInfo
-	startedAt    time.Time
-	finishedAt   time.Time
-	subscribers  map[chan dto.OperationProgress]struct{}
 }
 
 var ErrNodeSpeedTestRunning = errors.New("node_speedtest_running")
@@ -56,7 +87,7 @@ func NewNodeService(xraySvc *XrayService, repo *repository.NodeRepository, cfg *
 		speedTest: speedtest.New(cfg),
 		xraySvc:   xraySvc,
 		cfg:       cfg,
-		logger:    logger,
+		speedLog:  logger.NewTaggedLogger(constants.TagSpeedtest),
 	}
 }
 
@@ -73,152 +104,47 @@ func (s *NodeService) Get(id uint) (*model.Node, error) {
 	return s.repo.FindByID(id)
 }
 
-func (s *NodeService) StartSpeedTestJob(selection NodeSpeedTestSelection) (*dto.NodeSpeedTestStatus, error) {
+func (s *NodeService) StartSpeedTestJob(selection NodeSpeedTestSelection) (*NodeSpeedTestStatus, error) {
 	s.speedMu.Lock()
-	if s.speedJob != nil && s.speedJob.running {
-		status := s.speedTestStatusLocked()
+	if s.speedBus != nil && s.speedBus.IsRunning() {
+		status := s.speedTestStatus()
 		s.speedMu.Unlock()
 		return status, ErrNodeSpeedTestRunning
 	}
 
-	job := &nodeSpeedTestJob{
-		running:     true,
-		startedAt:   time.Now(),
-		subscribers: make(map[chan dto.OperationProgress]struct{}),
-	}
-	job.lastProgress = &dto.OperationProgress{
-		Type:    "node_speedtest",
+	bus := NewProgressBus()
+	bus.Start()
+	bus.Publish(OperationProgress{
+		Type:    progressTypeNode,
 		Status:  "running",
 		Stage:   "prepare",
 		Message: "准备节点测速",
-	}
-	s.speedJob = job
-	status := s.speedTestStatusLocked()
+	}, false)
+	s.speedBus = bus
+	status := s.speedTestStatus()
 	s.speedMu.Unlock()
 
-	go s.runSpeedTestJob(selection, job)
+	go s.runSpeedTestJob(selection, bus)
 	return status, nil
 }
 
-func (s *NodeService) SpeedTestStatus() *dto.NodeSpeedTestStatus {
+func (s *NodeService) SpeedTestStatus() *NodeSpeedTestStatus {
 	s.speedMu.Lock()
 	defer s.speedMu.Unlock()
-	return s.speedTestStatusLocked()
+	return s.speedTestStatus()
 }
 
-func (s *NodeService) SubscribeSpeedTestProgress() (<-chan dto.OperationProgress, func()) {
-	ch := make(chan dto.OperationProgress, progressChanBuffer)
-	s.speedMu.Lock()
-	job := s.speedJob
-	if job == nil {
-		close(ch)
-		s.speedMu.Unlock()
-		return ch, func() {}
+func (s *NodeService) speedTestStatus() *NodeSpeedTestStatus {
+	if s.speedBus == nil {
+		return &NodeSpeedTestStatus{Running: false}
 	}
-
-	running := job.running
-	lastProgress := cloneOperationProgress(job.lastProgress)
-	if running {
-		job.subscribers[ch] = struct{}{}
+	status := &NodeSpeedTestStatus{
+		Running:   s.speedBus.IsRunning(),
+		Progress:  s.speedBus.Last(),
+		StartedAt: formatOptionalTime(s.speedBus.StartedAt()),
 	}
-	s.speedMu.Unlock()
-
-	if lastProgress != nil {
-		ch <- *lastProgress
-	}
-	if !running {
-		close(ch)
-	}
-
-	return ch, func() {
-		s.speedMu.Lock()
-		if job := s.speedJob; job != nil && job.subscribers != nil {
-			delete(job.subscribers, ch)
-		}
-		s.speedMu.Unlock()
-	}
-}
-
-func (s *NodeService) runSpeedTestJob(selection NodeSpeedTestSelection, job *nodeSpeedTestJob) {
-	var op *OperationLog
-	var wrappedChan chan speedtest.Progress
-	defer func() {
-		if r := recover(); r != nil {
-			if wrappedChan != nil {
-				close(wrappedChan)
-			}
-			message := fmt.Sprintf("节点测速异常: %v", r)
-			if op != nil {
-				s.failSpeedTestOperation(op, "节点测速异常", map[string]any{"error": message})
-			}
-			s.publishSpeedTestProgress(job, dto.OperationProgress{
-				Type:    "node_speedtest",
-				Status:  "failed",
-				Stage:   "panic",
-				Error:   message,
-				Message: "节点测速异常",
-			})
-		}
-	}()
-
-	op = s.startSpeedTestOperation("准备节点测速", map[string]any{
-		"ids":    selection.IDs,
-		"filter": selection.Filter,
-	})
-
-	nodes, err := s.resolveSpeedTestNodes(selection)
-	if err != nil {
-		s.failSpeedTestOperation(op, "节点测速准备失败", map[string]any{"error": err.Error()})
-		s.publishSpeedTestProgress(job, dto.OperationProgress{
-			Type:    "node_speedtest",
-			Status:  "failed",
-			Stage:   "prepare",
-			Error:   err.Error(),
-			Message: "节点测速准备失败",
-		})
-		return
-	}
-
-	if len(nodes) == 0 {
-		detail := map[string]any{"total": 0}
-		s.finishSpeedTestOperation(op, "当前筛选无可测速节点", detail)
-		s.publishSpeedTestProgress(job, dto.OperationProgress{
-			Type:    "node_speedtest",
-			Status:  "empty",
-			Stage:   "empty",
-			Message: "当前筛选无可测速节点",
-		})
-		return
-	}
-
-	nodeInfos := ToNodeInfos(nodes)
-	s.updateSpeedTestOperation(op, "开始节点测速", map[string]any{"total": len(nodes)})
-	s.publishSpeedTestProgress(job, dto.OperationProgress{
-		Type:    "node_speedtest",
-		Status:  "running",
-		Stage:   "start",
-		Total:   len(nodes),
-		Message: "开始节点测速",
-		Nodes:   nodeInfos,
-	})
-
-	wrappedChan = s.createJobProgressWrapper(job, op)
-	s.speedTest.TestNodes(toSpeedNodes(nodes), wrappedChan)
-}
-
-func (s *NodeService) speedTestStatusLocked() *dto.NodeSpeedTestStatus {
-	if s.speedJob == nil {
-		return &dto.NodeSpeedTestStatus{Running: false}
-	}
-
-	status := &dto.NodeSpeedTestStatus{
-		Running:   s.speedJob.running,
-		Progress:  cloneOperationProgress(s.speedJob.lastProgress),
-		Nodes:     append([]dto.NodeInfo(nil), s.speedJob.targetNodes...),
-		StartedAt: formatOptionalTime(s.speedJob.startedAt),
-	}
-	if !s.speedJob.finishedAt.IsZero() {
-		status.FinishedAt = s.speedJob.finishedAt.Format(time.RFC3339)
+	if finishedAt := s.speedBus.FinishedAt(); !finishedAt.IsZero() {
+		status.FinishedAt = finishedAt.Format(time.RFC3339)
 	}
 	if status.Running && status.Progress != nil && status.Progress.Error != "" {
 		status.Error = status.Progress.Error
@@ -226,19 +152,172 @@ func (s *NodeService) speedTestStatusLocked() *dto.NodeSpeedTestStatus {
 	return status
 }
 
-func (s *NodeService) resolveSpeedTestNodes(selection NodeSpeedTestSelection) ([]*model.Node, error) {
-	ids := uniqueUintIDs(selection.IDs)
-	if len(ids) == 0 {
-		var err error
-		ids, err = s.repo.FindIDsByFilter(selection.Filter)
-		if err != nil {
-			return nil, err
+func (s *NodeService) SubscribeSpeedTestProgress() (<-chan OperationProgress, func()) {
+	s.speedMu.Lock()
+	bus := s.speedBus
+	s.speedMu.Unlock()
+
+	if bus == nil {
+		ch := make(chan OperationProgress)
+		close(ch)
+		return ch, func() {}
+	}
+	return bus.Subscribe()
+}
+
+func (s *NodeService) runSpeedTestJob(selection NodeSpeedTestSelection, bus *ProgressBus) {
+	start := time.Now()
+	defer func() {
+		if r := recover(); r != nil {
+			message := fmt.Sprintf("节点测速异常: %v", r)
+			s.speedLog.Error("节点测速异常", map[string]any{"error": message})
+			bus.Publish(OperationProgress{
+				Type:    progressTypeNode,
+				Status:  "failed",
+				Stage:   "panic",
+				Error:   message,
+				Message: "节点测速异常",
+			}, true)
+		}
+	}()
+
+	by := "filter"
+	if len(selection.IDs) > 0 {
+		by = "ids"
+	}
+	logComplete := func(total, success, failed int) {
+		s.speedLog.Info("节点测速完成", map[string]any{
+			"total": total, "by": by, "success": success, "failed": failed,
+			"duration_ms": time.Since(start).Milliseconds(),
+		})
+	}
+
+	nodes, err := s.resolveSpeedTestNodes(selection)
+	if err != nil {
+		s.speedLog.Error("节点测速准备失败", map[string]any{"error": err.Error()})
+		bus.Publish(OperationProgress{
+			Type:    progressTypeNode,
+			Status:  "failed",
+			Stage:   "prepare",
+			Error:   err.Error(),
+			Message: "节点测速准备失败",
+		}, true)
+		return
+	}
+
+	if len(nodes) == 0 {
+		bus.Publish(OperationProgress{
+			Type:    progressTypeNode,
+			Status:  "empty",
+			Stage:   "empty",
+			Message: "当前筛选无可测速节点",
+		}, true)
+		logComplete(0, 0, 0)
+		return
+	}
+
+	bus.Publish(OperationProgress{
+		Type:    progressTypeNode,
+		Status:  "running",
+		Stage:   "start",
+		Total:   len(nodes),
+		Message: "开始节点测速",
+	}, false)
+
+	writer := newSpeedResultWriter(s.repo, s.speedLog)
+	defer writer.stopAndWait() // 兜底 panic 路径：完成末次落库
+
+	wrappedChan := s.createJobProgressWrapper(bus)
+	s.speedTest.TestNodes(toSpeedNodes(nodes), wrappedChan, writer.add)
+
+	writer.stopAndWait()
+	success, failed := writer.stats()
+	logComplete(len(nodes), success, failed)
+}
+
+// speedResultWriter 收集测速结果并按固定间隔批量落库：
+// 测速进行中增量写库，保证刷新页面后节点列表排序与统计即时反映已完成结果。
+type speedResultWriter struct {
+	repo   *repository.NodeRepository
+	logger *TaggedLogger
+
+	mu      sync.Mutex
+	pending []repository.LatencyUpdate
+	success int
+	failed  int
+
+	stop     chan struct{}
+	done     chan struct{}
+	stopOnce sync.Once
+}
+
+func newSpeedResultWriter(repo *repository.NodeRepository, logger *TaggedLogger) *speedResultWriter {
+	w := &speedResultWriter{
+		repo:   repo,
+		logger: logger,
+		stop:   make(chan struct{}),
+		done:   make(chan struct{}),
+	}
+	go w.loop()
+	return w
+}
+
+func (w *speedResultWriter) add(r speedtest.Result) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.pending = append(w.pending, repository.LatencyUpdate{ID: r.NodeID, Latency: r.Latency})
+	if r.Error == "" {
+		w.success++
+	} else {
+		w.failed++
+	}
+}
+
+func (w *speedResultWriter) loop() {
+	defer close(w.done)
+	ticker := time.NewTicker(speedResultFlushInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-w.stop:
+			w.flush()
+			return
+		case <-ticker.C:
+			w.flush()
 		}
 	}
-	if len(ids) == 0 {
-		return nil, nil
+}
+
+func (w *speedResultWriter) flush() {
+	w.mu.Lock()
+	updates := w.pending
+	w.pending = nil
+	w.mu.Unlock()
+	if len(updates) == 0 {
+		return
 	}
-	return s.repo.FindByIDs(ids)
+	if err := w.repo.BatchUpdateLatency(updates); err != nil {
+		w.logger.Error("批量更新节点延迟失败", map[string]any{"count": len(updates), "error": err.Error()})
+	}
+}
+
+// stopAndWait 停止后台落库循环并等待末次落库完成（幂等）。
+func (w *speedResultWriter) stopAndWait() {
+	w.stopOnce.Do(func() { close(w.stop) })
+	<-w.done
+}
+
+func (w *speedResultWriter) stats() (success, failed int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.success, w.failed
+}
+
+func (s *NodeService) resolveSpeedTestNodes(selection NodeSpeedTestSelection) ([]*model.Node, error) {
+	if ids := uniqueUintIDs(selection.IDs); len(ids) > 0 {
+		return s.repo.FindByIDs(ids)
+	}
+	return s.repo.FindByFilterAll(selection.Filter)
 }
 
 func uniqueUintIDs(ids []uint) []uint {
@@ -260,76 +339,21 @@ func uniqueUintIDs(ids []uint) []uint {
 	return result
 }
 
-func (s *NodeService) createJobProgressWrapper(job *nodeSpeedTestJob, op *OperationLog) chan speedtest.Progress {
+func (s *NodeService) createJobProgressWrapper(bus *ProgressBus) chan speedtest.Progress {
 	wrappedChan := make(chan speedtest.Progress, progressChanBuffer)
 	go func() {
 		defer func() {
-			if r := recover(); r != nil {
-				message := fmt.Sprintf("节点测速进度处理异常: %v", r)
-				if op != nil {
-					s.failSpeedTestOperation(op, "节点测速异常", map[string]any{"error": message})
-				}
-				s.publishSpeedTestProgress(job, dto.OperationProgress{
-					Type:    "node_speedtest",
-					Status:  "failed",
-					Stage:   "panic",
-					Error:   message,
-					Message: "节点测速异常",
-				})
+			// 正常结束：标记总线为终止状态，防止前端刷新后误判为“测速任务恢复中”
+			if last := bus.Last(); last != nil {
+				bus.Publish(*last, true)
 			}
 		}()
 
-		const batchWriteSize = 10
-		pending := make([]repository.LatencyUpdate, 0, batchWriteSize)
-		flush := func() {
-			if len(pending) > 0 {
-				if err := s.repo.BatchUpdateLatency(pending); err != nil && s.logger != nil {
-					s.logger.Error(constants.TagSpeedtest, "批量更新节点延迟失败", map[string]any{"count": len(pending), "error": err.Error()})
-				}
-				pending = pending[:0]
-			}
-		}
-		defer flush()
-
-		lastPercent := -1
-		lastCompletedStep := 0
 		for p := range wrappedChan {
-			if p.NodeID > 0 && !p.Testing {
-				pending = append(pending, repository.LatencyUpdate{ID: p.NodeID, Latency: p.Latency})
-				if len(pending) >= batchWriteSize {
-					flush()
-				}
-			}
-
-			status := "running"
-			stage := "node_testing"
-			message := "节点测速中"
-			if !p.Testing {
-				stage = "node_done"
-				message = "节点测速完成"
-			}
-
-			if !p.Testing && s.shouldLogBatchProgress(p, &lastPercent, &lastCompletedStep) {
-				s.updateSpeedTestOperation(op, "节点测速进行中", speedTestProgressDetail(p))
-			}
-
-			if !p.Testing && p.Total > 0 && p.Completed == p.Total {
-				status = "success"
-				stage = "finished"
-				message = "节点测速完成"
-				if p.Success == 0 && p.Failed > 0 {
-					status = "failed"
-					message = "节点测速失败"
-					s.failSpeedTestOperation(op, "节点测速失败", speedTestProgressDetail(p))
-				} else {
-					s.finishSpeedTestOperation(op, "节点测速完成", speedTestProgressDetail(p))
-				}
-			}
-
-			s.publishSpeedTestProgress(job, dto.OperationProgress{
-				Type:      "node_speedtest",
-				Status:    status,
-				Stage:     stage,
+			bus.Publish(OperationProgress{
+				Type:      progressTypeNode,
+				Status:    "running",
+				Stage:     "node_done",
 				Total:     p.Total,
 				Completed: p.Completed,
 				Success:   p.Success,
@@ -337,65 +361,11 @@ func (s *NodeService) createJobProgressWrapper(job *nodeSpeedTestJob, op *Operat
 				NodeID:    p.NodeID,
 				Latency:   p.Latency,
 				Error:     p.ErrMsg,
-				Message:   message,
-				Testing:   p.Testing,
-			})
+				Message:   "节点测速中",
+			}, false)
 		}
 	}()
 	return wrappedChan
-}
-
-func (s *NodeService) publishSpeedTestProgress(job *nodeSpeedTestJob, progress dto.OperationProgress) {
-	progressCopy := progress
-	s.speedMu.Lock()
-	if s.speedJob != job {
-		s.speedMu.Unlock()
-		return
-	}
-
-	if len(progress.Nodes) > 0 {
-		job.targetNodes = append([]dto.NodeInfo(nil), progress.Nodes...)
-	}
-	if len(progressCopy.Nodes) == 0 && len(job.targetNodes) > 0 && progress.Stage == "start" {
-		progressCopy.Nodes = append([]dto.NodeInfo(nil), job.targetNodes...)
-	}
-
-	job.lastProgress = cloneOperationProgress(&progressCopy)
-	terminal := progress.Status != "running"
-	if terminal {
-		job.running = false
-		job.finishedAt = time.Now()
-	}
-
-	subscribers := make([]chan dto.OperationProgress, 0, len(job.subscribers))
-	for ch := range job.subscribers {
-		subscribers = append(subscribers, ch)
-	}
-	if terminal {
-		job.subscribers = make(map[chan dto.OperationProgress]struct{})
-	}
-	s.speedMu.Unlock()
-
-	for _, ch := range subscribers {
-		select {
-		case ch <- progressCopy:
-		default:
-		}
-		if terminal {
-			close(ch)
-		}
-	}
-}
-
-func cloneOperationProgress(progress *dto.OperationProgress) *dto.OperationProgress {
-	if progress == nil {
-		return nil
-	}
-	cloned := *progress
-	if progress.Nodes != nil {
-		cloned.Nodes = append([]dto.NodeInfo(nil), progress.Nodes...)
-	}
-	return &cloned
 }
 
 func formatOptionalTime(value time.Time) string {
@@ -405,22 +375,13 @@ func formatOptionalTime(value time.Time) string {
 	return value.Format(time.RFC3339)
 }
 
-func speedTestProgressDetail(p speedtest.Progress) map[string]any {
-	return map[string]any{
-		"total":     p.Total,
-		"completed": p.Completed,
-		"success":   p.Success,
-		"failed":    p.Failed,
-	}
-}
-
-func ToNodeInfos(nodes []*model.Node) []dto.NodeInfo {
-	infos := make([]dto.NodeInfo, 0, len(nodes))
+func ToNodeInfos(nodes []*model.Node) []NodeInfo {
+	infos := make([]NodeInfo, 0, len(nodes))
 	for _, node := range nodes {
 		if node == nil {
 			continue
 		}
-		infos = append(infos, dto.NodeInfo{
+		infos = append(infos, NodeInfo{
 			ID:             node.ID,
 			SubscriptionID: node.SubscriptionID,
 			Name:           node.Name,
@@ -429,7 +390,7 @@ func ToNodeInfos(nodes []*model.Node) []dto.NodeInfo {
 			Address:        node.Address,
 			Port:           node.Port,
 			RawURL:         node.RawURL,
-			OutboundConfig: node.OutboundConfig,
+			Transport:      node.Transport,
 			Latency:        node.Latency,
 			CreatedAt:      node.CreatedAt,
 			UpdatedAt:      node.UpdatedAt,
@@ -438,41 +399,19 @@ func ToNodeInfos(nodes []*model.Node) []dto.NodeInfo {
 	return infos
 }
 
-func (s *NodeService) startSpeedTestOperation(message string, detail map[string]any) *OperationLog {
-	if s.logger == nil {
-		return nil
-	}
-	op, opErr := s.logger.StartOperation(constants.TagSpeedtest, message, detail)
-	if opErr != nil {
-		log.Printf("NodeService: 启动操作日志失败 message=%s err=%v", message, opErr)
-	}
-	return op
-}
-
-func (s *NodeService) updateSpeedTestOperation(op *OperationLog, message string, detail map[string]any) {
-	if op != nil {
-		_ = op.Update(message, detail)
-	}
-}
-
-func (s *NodeService) finishSpeedTestOperation(op *OperationLog, message string, detail map[string]any) {
-	if op != nil {
-		_ = op.Success(message, detail)
-	}
-}
-
-func (s *NodeService) failSpeedTestOperation(op *OperationLog, message string, detail map[string]any) {
-	if op != nil {
-		_ = op.Fail(message, detail)
-	}
-}
-
 func (s *NodeService) SetActive(id uint) error {
-	node, err := s.Get(id)
-	if err != nil {
-		return err
+	return s.xraySvc.SetActiveNode(id)
+}
+
+func nodeToParsed(n *model.Node) *types.ParsedNode {
+	return &types.ParsedNode{
+		Name:      n.Name,
+		Protocol:  n.Protocol,
+		Address:   n.Address,
+		Port:      n.Port,
+		RawConfig: n.RawConfig,
+		Transport: n.Transport,
 	}
-	return s.xraySvc.SetActiveNode(id, node.OutboundConfig)
 }
 
 func (s *NodeService) Delete(id uint) error {
@@ -491,8 +430,6 @@ func (s *NodeService) GetTopNodes(limit int) ([]*model.Node, error) {
 	return s.repo.FindTopNodes(limit)
 }
 
-type NodeSummary = dto.NodeSummaryDTO
-
 func (s *NodeService) Summary() (*NodeSummary, error) {
 	counts, err := s.repo.CountByLatencyStatus()
 	if err != nil {
@@ -506,10 +443,10 @@ func (s *NodeService) Summary() (*NodeSummary, error) {
 	}, nil
 }
 
-func (s *NodeService) GetProtocols() []dto.ProtocolOption {
-	options := make([]dto.ProtocolOption, len(constants.NodeProtocols))
+func (s *NodeService) GetProtocols() []ProtocolOption {
+	options := make([]ProtocolOption, len(constants.NodeProtocols))
 	for i, p := range constants.NodeProtocols {
-		options[i] = dto.ProtocolOption{Value: p, Label: types.ProtocolLabel(p)}
+		options[i] = ProtocolOption{Value: p, Label: types.ProtocolLabel(p)}
 	}
 	return options
 }
@@ -517,9 +454,16 @@ func (s *NodeService) GetProtocols() []dto.ProtocolOption {
 func toSpeedNodes(nodes []*model.Node) []speedtest.Node {
 	speedNodes := make([]speedtest.Node, len(nodes))
 	for i, n := range nodes {
+		var tlsHost string
+		if tlsCfg := n.Transport.TLS; n.Transport.Security == "tls" && tlsCfg != nil {
+			tlsHost = tlsCfg.ServerName
+		}
 		speedNodes[i] = speedtest.Node{
-			ID:             n.ID,
-			OutboundConfig: n.OutboundConfig,
+			ID:       n.ID,
+			Outbound: xray.BuildOutbound(nodeToParsed(n)),
+			Addr:     n.Address,
+			Port:     n.Port,
+			TLSHost:  tlsHost,
 		}
 	}
 	return speedNodes
@@ -561,9 +505,6 @@ func (s *NodeService) listWithPinnedActiveNode(filter model.NodeFilter) ([]*mode
 }
 
 func nodeMatchesFilter(node *model.Node, filter model.NodeFilter) bool {
-	if node == nil {
-		return false
-	}
 	if filter.SubscriptionID > 0 && node.SubscriptionID != filter.SubscriptionID {
 		return false
 	}
@@ -573,58 +514,18 @@ func nodeMatchesFilter(node *model.Node, filter model.NodeFilter) bool {
 	if filter.Keyword != "" && !nodeMatchesKeyword(node, filter.Keyword) {
 		return false
 	}
-	if len(filter.LatencyStatuses) == 0 {
-		return true
-	}
-	for _, status := range filter.LatencyStatuses {
-		if nodeMatchesLatencyStatus(node, status) {
-			return true
-		}
-	}
-	return false
+	return true
 }
 
-func nodeMatchesLatencyStatus(node *model.Node, status string) bool {
-	return constants.LatencyStatus(node.Latency) == status
-}
-
+// nodeMatchesKeyword 调用方保证 node 非 nil、keyword 非空。
 func nodeMatchesKeyword(node *model.Node, keyword string) bool {
-	if node == nil || keyword == "" {
+	lowerKeyword := strings.ToLower(keyword)
+	contains := func(text string) bool {
+		return strings.Contains(strings.ToLower(text), lowerKeyword)
+	}
+	if contains(node.Name) || contains(node.Address) || contains(node.Protocol) || contains(node.RawURL) {
 		return true
 	}
-	if containsCaseInsensitive(node.Name, keyword) ||
-		containsCaseInsensitive(node.Address, keyword) ||
-		containsCaseInsensitive(node.Protocol, keyword) ||
-		containsCaseInsensitive(node.RawURL, keyword) {
-		return true
-	}
-	return strconv.Itoa(node.Port) == keyword || containsCaseInsensitive(strconv.Itoa(node.Port), keyword)
-}
-
-func containsCaseInsensitive(text, keyword string) bool {
-	return strings.Contains(strings.ToLower(text), strings.ToLower(keyword))
-}
-
-func (s *NodeService) shouldLogBatchProgress(p speedtest.Progress, lastPercent *int, lastCompletedStep *int) bool {
-	if p.Total <= 0 || p.Completed <= 0 {
-		return false
-	}
-	if p.Completed == p.Total {
-		return false
-	}
-	if p.Completed == 1 {
-		*lastCompletedStep = 1
-		*lastPercent = max(*lastPercent, 0)
-		return true
-	}
-	if p.Completed >= *lastCompletedStep+batchProgressStepNode {
-		*lastCompletedStep = p.Completed
-		return true
-	}
-	percent := p.Completed * 100 / p.Total
-	if percent >= *lastPercent+batchProgressStepPercent {
-		*lastPercent = percent
-		return true
-	}
-	return false
+	portStr := strconv.Itoa(node.Port)
+	return portStr == keyword || contains(portStr)
 }

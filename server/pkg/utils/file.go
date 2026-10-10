@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -85,4 +86,18 @@ func WriteJSON(path string, v any) error {
 		return err
 	}
 	return writeFile(path, data)
+}
+
+// PortOf 解析 JSON 反序列化后的端口字段：数字是 float64，但配置允许用户手写成字符串，
+// 两种都要认，否则端口会被静默当成 0，让依赖它的调用方（等端口释放、取 socks 端口、
+// 解析订阅链接）静默失效。非法、缺失、非正数一律返回 0。
+func PortOf(v any) int {
+	switch p := v.(type) {
+	case float64:
+		return max(int(p), 0)
+	case string:
+		n, _ := strconv.Atoi(strings.TrimSpace(p))
+		return max(n, 0)
+	}
+	return 0
 }

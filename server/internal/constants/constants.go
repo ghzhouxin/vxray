@@ -27,7 +27,7 @@ func LatencyStatus(latency int64) string {
 
 const (
 	DefaultLogPageSize = 50
-	NodeBatchSize      = 100
+	NodeBatchSize      = 50
 )
 
 const (
@@ -35,22 +35,31 @@ const (
 )
 
 const (
-	ShutdownTimeout    = 5 * time.Second
-	ClashTopNodesLimit = 50
+	ShutdownTimeout    = 2 * time.Second
+	ClashTopNodesLimit = 32
 	ProxyHTTPPort      = 18889
 	ProxySOCKSPort     = 18888
+	XrayAPIPort        = 18890
 )
 
 const (
+	TagApp          = "app"
 	TagSpeedtest    = "speed"
 	TagSubscription = "subs"
 	TagXray         = "xray"
 	TagGeo          = "geo"
-	TagSystem       = "system"
+	TagTun          = "tun"
 )
 
-var LogLevels = []string{"debug", "info", "warn", "error"}
+const (
+	LevelDebug = "debug"
+	LevelInfo  = "info"
+	LevelWarn  = "warn"
+	LevelError = "error"
+)
 
-var LogTags = []string{TagSpeedtest, TagSubscription, TagXray, TagGeo, TagSystem}
+var LogLevels = []string{LevelDebug, LevelInfo, LevelWarn, LevelError}
+
+var LogTags = []string{TagApp, TagSpeedtest, TagSubscription, TagXray, TagGeo, TagTun}
 
 var NodeProtocols = []string{"vless", "vmess", "trojan", "shadowsocks"}

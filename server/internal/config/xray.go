@@ -8,9 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
-	"strings"
 
-	"v2ray-server/pkg/types"
 	"v2ray-server/pkg/utils"
 )
 
@@ -102,114 +100,18 @@ func (s *State) XrayPorts() (*XrayPorts, error) {
 		if !ok {
 			continue
 		}
-		port, ok := inbound["port"].(float64)
-		if !ok {
+		port := utils.PortOf(inbound["port"])
+		if port == 0 {
 			continue
 		}
 		switch protocol {
 		case "http":
-			ports.HTTPPort = int(port)
+			ports.HTTPPort = port
 		case "socks":
-			ports.SOCKSPort = int(port)
+			ports.SOCKSPort = port
 		}
 	}
 	return ports, nil
-}
-
-func (s *State) UpdateXrayOutbound(outbound types.Map) error {
-	// 深拷贝避免污染调用方的 outbound（normalizeWSSettings 和 tag 赋值会修改 map）
-	outbound = deepCopyMap(outbound)
-	normalizeWSSettings(outbound)
-	return s.UpdateXrayConfig(func(cfg map[string]any) error {
-		outbounds, ok := cfg["outbounds"].([]any)
-		if !ok {
-			defaultCfg, err := loadDefaultXrayConfig()
-			if err != nil {
-				return err
-			}
-			outbounds, _ = defaultCfg["outbounds"].([]any)
-		}
-
-		if outbounds == nil {
-			outbounds = []any{}
-		}
-
-		outbound["tag"] = "proxy"
-
-		newOutbounds := make([]any, 0, len(outbounds)+1)
-		newOutbounds = append(newOutbounds, outbound)
-		for _, ob := range outbounds {
-			if obMap, ok := ob.(map[string]any); ok {
-				if tag, ok := obMap["tag"].(string); !ok || tag != "proxy" {
-					newOutbounds = append(newOutbounds, ob)
-				}
-			} else {
-				newOutbounds = append(newOutbounds, ob)
-			}
-		}
-
-		cfg["outbounds"] = newOutbounds
-		return nil
-	})
-}
-
-// deepCopyMap 通过 JSON 序列化实现 map[string]any 的深拷贝，避免共享底层引用。
-func deepCopyMap(src types.Map) types.Map {
-	if src == nil {
-		return nil
-	}
-	data, err := json.Marshal(src)
-	if err == nil {
-		var dst types.Map
-		if err := json.Unmarshal(data, &dst); err == nil {
-			return dst
-		}
-	}
-	dst := make(types.Map, len(src))
-	for k, v := range src {
-		dst[k] = v
-	}
-	return dst
-}
-
-// normalizeWSSettings 将废弃的 wsSettings.headers.Host 迁移到顶层 host 字段。
-// xray-core v26 在 Build() 中自动迁移并打印 deprecation 警告；此处预先迁移消除警告。
-// 幂等：已是新格式的数据不会受影响。
-func normalizeWSSettings(outbound types.Map) {
-	streamSettings, ok := outbound["streamSettings"].(types.Map)
-	if !ok {
-		return
-	}
-	wsSettings, ok := streamSettings["wsSettings"].(types.Map)
-	if !ok {
-		return
-	}
-	headers, ok := wsSettings["headers"].(types.Map)
-	if !ok {
-		return
-	}
-	if host, ok := popHeaderHost(headers); ok {
-		if existingHost, exists := wsSettings["host"]; !exists || existingHost == "" {
-			wsSettings["host"] = host
-		}
-	}
-	if len(headers) == 0 {
-		delete(wsSettings, "headers")
-	}
-}
-
-// popHeaderHost finds and removes the Host header (case-insensitive) from wsSettings.headers,
-// returning its value. xray-core v26 deprecates headers.Host in favor of top-level host field.
-func popHeaderHost(headers types.Map) (string, bool) {
-	for k, v := range headers {
-		if strings.ToLower(k) == "host" {
-			if hostStr, ok := v.(string); ok {
-				delete(headers, k)
-				return hostStr, true
-			}
-		}
-	}
-	return "", false
 }
 
 func (s *State) ActiveNodeID() uint {
@@ -218,10 +120,11 @@ func (s *State) ActiveNodeID() uint {
 	return s.activeNodeID
 }
 
-func (s *State) SetActiveNodeID(id uint) {
+func (s *State) SetActiveNodeID(id uint) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.activeNodeID = id
+	return s.store.Set("active_node_id", id)
 }
 
 func (s *State) GeoUpdateURL() (geoIP, geoSite string, ok bool) {

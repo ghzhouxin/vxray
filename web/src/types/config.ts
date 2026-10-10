@@ -7,6 +7,7 @@ export interface SpeedTestTarget {
   name: string
   url: string
   icon?: string
+  pinned?: boolean
   latency: number
   error?: string
   tested_at?: number

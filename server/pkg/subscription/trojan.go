@@ -5,6 +5,7 @@ import (
 	"net/url"
 
 	"v2ray-server/pkg/types"
+	"v2ray-server/pkg/utils"
 )
 
 func parseTrojan(nodeURL string) (*types.ParsedNode, error) {
@@ -24,25 +25,14 @@ func parseTrojan(nodeURL string) (*types.ParsedNode, error) {
 	if host == "" {
 		return nil, fmt.Errorf("trojan: empty host")
 	}
-	port := normalizePort(portFromAny(u.Port()))
-	name := defaultString(u.Fragment, host)
+	port := normalizePort(utils.PortOf(u.Port()))
+	name := firstNonEmpty(u.Fragment, host)
 	query := u.Query()
-
-	streamSettings := types.Map{}
-	network := normalizeNetwork(defaultString(query.Get("type"), NetworkTCP))
-	if network == NetworkTCP && query.Get("ws") == "1" {
-		network = NetworkWS
+	transport := buildTransport(query)
+	// Trojan 默认 TLS（query 未指定 security 时）
+	if transport.Security == "" {
+		transport.Security = types.SecurityTLS
 	}
-	streamSettings["network"] = network
-	switch security := query.Get("security"); {
-	case security != "" && security != SecurityNone:
-		streamSettings["security"] = security
-		applySecuritySettings(&streamSettings, security, query)
-	case security == "":
-		streamSettings["security"] = SecurityTLS // Trojan defaults to TLS
-		applySecuritySettings(&streamSettings, SecurityTLS, query)
-	}
-	applyNetworkSettingsFromValues(&streamSettings, network, query.Get)
 
 	return newParsedNode(
 		name,
@@ -50,10 +40,6 @@ func parseTrojan(nodeURL string) (*types.ParsedNode, error) {
 		host,
 		port,
 		types.Map{"password": password},
-		buildServerOutbound(
-			types.ProtocolTrojan,
-			types.Map{"address": host, "port": port, "password": password},
-			streamSettings,
-		),
+		transport,
 	), nil
 }

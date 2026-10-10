@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [vue()],
   resolve: {
     alias: {
-      '@': resolve(__dirname, 'src')
+      '@': resolve(import.meta.dirname, 'src')
     }
   },
   server: {
@@ -16,10 +16,6 @@ export default defineConfig({
       '/api': {
         target: 'http://localhost:11888',
         changeOrigin: true
-      },
-      '/ws': {
-        target: 'ws://localhost:11888',
-        ws: true
       }
     }
   }

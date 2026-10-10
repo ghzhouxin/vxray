@@ -1,7 +1,7 @@
 package api
 
 import (
-	"fmt"
+	"errors"
 
 	"github.com/gin-gonic/gin"
 	"v2ray-server/internal/dto"
@@ -13,15 +13,6 @@ type XrayHandler struct{ services *service.Container }
 
 func NewXrayHandler(services *service.Container) *XrayHandler {
 	return &XrayHandler{services: services}
-}
-
-func (h *XrayHandler) restartIfRunning() error {
-	if h.services.Xray.Status() {
-		if err := h.services.Xray.Stop(); err != nil {
-			return fmt.Errorf("stop xray before restart: %w", err)
-		}
-	}
-	return h.services.Xray.Start()
 }
 
 func (h *XrayHandler) Runtime(c *gin.Context) {
@@ -73,8 +64,8 @@ func (h *XrayHandler) SaveConfig(c *gin.Context) {
 	if handleError(c, h.services.Xray.SaveConfig(req.Content)) {
 		return
 	}
-	if err := h.restartIfRunning(); err != nil {
-		response.Success(c, gin.H{"warning": "config saved, but start failed: " + err.Error()})
+	if err := h.services.Xray.Restart(); err != nil {
+		response.Success(c, gin.H{"warning": "config saved, but restart failed: " + err.Error()})
 		return
 	}
 	response.SuccessMessage(c, "config saved and xray started")
@@ -85,16 +76,11 @@ func (h *XrayHandler) SpeedTestWebsites(c *gin.Context) {
 		response.BadRequest(c, "xray not running")
 		return
 	}
-	ports, err := h.services.Xray.XrayPorts()
-	if handleError(c, err) {
-		return
-	}
-	if ports.SOCKSPort == 0 {
-		response.BadRequest(c, "no socks port available")
-		return
-	}
-
-	if err := h.services.Xray.SpeedTestWebsite(ports.SOCKSPort); err != nil {
+	if err := h.services.Xray.SpeedTestWebsites(); err != nil {
+		if errors.Is(err, service.ErrWebsiteSpeedTestRunning) {
+			response.Conflict(c, "网站测速进行中", nil)
+			return
+		}
 		handleError(c, err)
 		return
 	}

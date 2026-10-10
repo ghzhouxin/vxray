@@ -20,11 +20,11 @@
         </svg>
         <span>VXRAY</span>
       </div>
-      <div v-if="speedTestTaskStatus" class="task-status-bar">
-        <span class="task-title">{{ speedTestTaskStatus.title }}</span>
-        <span class="task-progress">{{ formatTaskNumber(speedTestTaskStatus.completed, speedTestTaskStatus.total) }}<span class="sep">/</span>{{ formatTaskNumber(speedTestTaskStatus.total, speedTestTaskStatus.total) }}</span>
-        <span class="task-metric success">可用 {{ formatTaskNumber(speedTestTaskStatus.available, speedTestTaskStatus.total) }}</span>
-        <span class="task-metric failed">超时 {{ formatTaskNumber(speedTestTaskStatus.timeout, speedTestTaskStatus.total) }}</span>
+      <div v-if="activeTaskStatus" class="task-status-bar">
+        <span class="task-title">{{ activeTaskStatus.title }}</span>
+        <span class="task-progress">{{ formatTaskNumber(activeTaskStatus.completed, activeTaskStatus.total) }}<span class="sep">/</span>{{ formatTaskNumber(activeTaskStatus.total, activeTaskStatus.total) }}</span>
+        <span class="task-metric success">可用 {{ formatTaskNumber(activeTaskStatus.available, activeTaskStatus.total) }}</span>
+        <span class="task-metric failed">失败 {{ formatTaskNumber(activeTaskStatus.failed, activeTaskStatus.total) }}</span>
       </div>
       <div class="node-summary">
         <span>全部 <strong>{{ nodeSummary.all || '-' }}</strong></span>
@@ -39,13 +39,15 @@
         ref="controlPanelRef"
         :logs-visible="!logsCollapsed"
         :speed-test-disabled="autoSpeedTestPending"
-        :probing="websiteProbing"
-        :probe-message="websiteProbeMessage"
+        :batch-loading="batchWebsiteSpeedTestLoading"
+        :batch-progress="batchWebsiteSpeedTestProgress"
         @toggle-power="handlePowerToggle"
         @toggle-proxy="handleProxyToggle"
+        @toggle-tun="handleTunToggle"
         @toggle-logs="toggleLogs"
-        @speed-test="handleSpeedTest"
-        @website-probe="handleWebsiteProbe"
+        @speed-test="runWebsiteSpeedTest"
+        @batch-website-speed-test="runBatchWebsiteSpeedTest"
+        @cancel-batch-website-speed-test="cancelBatchWebsiteSpeedTest"
         @open-speedtest-targets="openModal('speedTestTargets')"
         @open-subscriptions="openModal('subscriptions')"
         @open-xray-config="openXrayConfigModal"
@@ -56,7 +58,7 @@
       <div class="work-pane">
         <NodeToolbar
           ref="nodeToolbarRef"
-          :subscription-updating="updatingAllSubscriptions"
+          :subscription-updating="batchUpdating"
           :delete-loading="deletingFailedNodes"
           @update-all-subscriptions="handleUpdateAllSubscriptions"
           @speed-test-retest="handleRetestTimeout"
@@ -88,7 +90,7 @@
       :logs="logs"
       :tags="logTags"
       :levels="logLevels"
-      :loading="logsLoading"
+      :loading="logLoading"
       :has-more="logHasMore"
       @clear="clearLogs"
       @load-more="loadMoreLogs"
@@ -97,8 +99,8 @@
     <SubscriptionManagerDialog
       v-model="subscriptionsVisible"
       :updating-id="updatingSubscriptionId"
-      :updating-all="updatingAllSubscriptions"
-      :submitting="submittingSubscription"
+      :updating-all="batchUpdating"
+      :submitting="submitLoading"
       @submit="handleSubmitSubscription"
       @update-subscription="handleUpdateSubscription"
       @update-all="handleUpdateAllSubscriptions"
@@ -134,7 +136,7 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { onKeyStroke } from '@vueuse/core'
 import ControlPanel from '@/components/console/ControlPanel.vue'
 import LogPanel from '@/components/console/LogPanel.vue'
@@ -147,7 +149,7 @@ import SubscriptionManagerDialog from '@/components/console/SubscriptionManagerD
 import SystemSettingsDialog from '@/components/console/SystemSettingsDialog.vue'
 import XrayConfigDialog from '@/components/console/XrayConfigDialog.vue'
 import { useNodeStore, useOperationStore, useSettingsStore, useXrayStore } from '@/stores'
-import { useAutoRefresh, useConsoleHandlers, useConsoleLogs, useConsoleRefresh, useModalState, useNodeActions, useSpeedTest, useSubscriptionManager, useWebsiteProbe } from '@/composables'
+import { useAutoRefresh, useConsoleHandlers, useConsoleLogs, useConsoleRefresh, useModalState, useNodeActions, useSpeedTest, useSubscriptionManager, useWebsiteSpeedTest } from '@/composables'
 import { STATUS_REFRESH_INTERVAL } from '@/constants'
 import { handleError } from '@/utils/message'
 import type { Node } from '@/types'
@@ -168,14 +170,13 @@ const {
   logs,
   tags: logTags,
   levels: logLevels,
-  loading: logsLoading,
+  loading: logLoading,
   hasMore: logHasMore,
   filter: logFilter,
   applySnapshot: applyLogsSnapshot,
   loadLogs,
   loadMore: loadMoreLogs,
   clearLogs,
-  showLogs,
   handleConsoleClick
 } = useConsoleLogs(() => [
   controlPanelRef.value?.$el,
@@ -186,10 +187,10 @@ const {
 
 const {
   nodeSummary, runtimePorts,
-  refreshConsole, refreshNodes, refreshConsoleAndNodes, refreshLogsSilently
-} = useConsoleRefresh({ applyLogsSnapshot, loadLogs })
+  refreshConsole, refreshNodes, refreshConsoleAndNodes
+} = useConsoleRefresh({ applyLogsSnapshot })
 
-const refreshContext = { refreshConsoleAndNodes, refreshLogsSilently, showLogs }
+const refreshContext = { refreshConsole, refreshConsoleAndNodes }
 
 const {
   speedTestTaskStatus,
@@ -199,10 +200,28 @@ const {
   restoreSpeedTestStatus, cleanup: cleanupSpeedTest
 } = useSpeedTest(refreshContext)
 
-const { probing: websiteProbing, probeMessage: websiteProbeMessage, runProbe: handleWebsiteProbe } = useWebsiteProbe(refreshContext)
+const activeTaskStatus = computed(() => {
+  const active = operationStore.active
+  if (!active || active.status !== 'running') return null
+  if (active.type === 'subscription_update') {
+    return {
+      title: '订阅同步',
+      completed: active.completed,
+      total: active.total || 1,
+      available: active.success,
+      failed: active.failed,
+    }
+  }
+  return speedTestTaskStatus.value
+})
 
 const {
-  updatingSubscriptionId, updatingAllSubscriptions, submittingSubscription,
+  batchWebsiteSpeedTestLoading, batchWebsiteSpeedTestProgress,
+  runWebsiteSpeedTest, runBatchWebsiteSpeedTest, cancelBatchWebsiteSpeedTest
+} = useWebsiteSpeedTest(refreshContext)
+
+const {
+  updatingSubscriptionId, batchUpdating, submitLoading,
   handleSubmitSubscription,
   handleUpdateSubscription, handleUpdateAllSubscriptions,
   handleDeleteSubscription
@@ -221,10 +240,10 @@ const {
 const selectedNode = ref<Node | null>(null)
 
 const {
-  handlePowerToggle, handleSpeedTest, handleProxyToggle,
+  handlePowerToggle, handleProxyToggle, handleTunToggle,
   openSettingsModal, openRuntimeModal, openXrayConfigModal,
   handleSaveUserSettings, handleSaveXrayConfig, handleXrayConfigSaved
-} = useConsoleHandlers({ refreshContext, refreshConsole, openModal })
+} = useConsoleHandlers({ refreshContext, openModal })
 
 function formatTaskNumber(value: number, total: number) {
   if (!total) return '--'
@@ -244,10 +263,13 @@ const onKey = (fn: () => void, disabled?: () => boolean) => (e: KeyboardEvent) =
 
 onKeyStroke(matchKey('KeyG'), onKey(toggleLogs))
 onKeyStroke(matchKey('KeyT'), onKey(handleRetestTimeout, () => operationStore.running))
-onKeyStroke(matchKey('KeyR'), onKey(handleWebsiteProbe, () => xrayStore.speedTesting || autoSpeedTestPending.value || websiteProbing.value))
+onKeyStroke(matchKey('KeyR'), onKey(
+  () => batchWebsiteSpeedTestLoading.value ? cancelBatchWebsiteSpeedTest() : runBatchWebsiteSpeedTest(),
+  () => xrayStore.websiteSpeedTestLoading || autoSpeedTestPending.value
+))
 onKeyStroke(matchKey('KeyV'), onKey(handleSpeedTestAvailable, () => operationStore.running))
 onKeyStroke(matchKey('KeyD'), onKey(handleDeleteFailed, () => deletingFailedNodes.value || operationStore.running))
-onKeyStroke(matchKey('KeyS'), onKey(handleUpdateAllSubscriptions, () => updatingAllSubscriptions.value || operationStore.running))
+onKeyStroke(matchKey('KeyS'), onKey(handleUpdateAllSubscriptions, () => batchUpdating.value || operationStore.running))
 
 async function loadPageData() {
   await refreshConsole()

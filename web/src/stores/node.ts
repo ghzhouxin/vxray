@@ -3,7 +3,7 @@ import { ref, reactive, computed } from 'vue'
 import { nodeApi } from '@/api'
 import { LATENCY_TIMEOUT, NODE_PAGE_SIZE } from '@/constants'
 import { withLoading } from '@/utils/async'
-import type { Node, NodeFilterBase, NodeListQuery, OperationProgress, ProtocolOption } from '@/types'
+import type { ConsoleSnapshot, Node, NodeFilterBase, NodeListQuery, OperationProgress, ProtocolOption } from '@/types'
 
 export const useNodeStore = defineStore('node', () => {
   const nodes = ref<Node[]>([])
@@ -19,7 +19,6 @@ export const useNodeStore = defineStore('node', () => {
     if (filter.keyword) result.keyword = filter.keyword
     if (filter.subscriptionId) result.subscriptionId = filter.subscriptionId
     if (filter.protocol) result.protocol = filter.protocol
-    if (filter.latencyStatuses?.length) result.latencyStatuses = filter.latencyStatuses
     return result
   })
 
@@ -58,7 +57,7 @@ export const useNodeStore = defineStore('node', () => {
     let lastProgress: OperationProgress | null = null
     await nodeApi.speedTest(payload, progress => {
       lastProgress = progress
-      if (progress.node_id != null && progress.testing === false) {
+      if (progress.node_id != null) {
         updateNodeLatency(progress.node_id, progress.latency)
       }
       onProgress?.(progress)
@@ -84,12 +83,14 @@ export const useNodeStore = defineStore('node', () => {
     return nodeApi.getSpeedTestStatus()
   }
 
-  function setProtocols(list: ProtocolOption[]) { protocols.value = list }
+  function applyConsoleSnapshot(snapshot: ConsoleSnapshot) {
+    protocols.value = snapshot.protocols
+  }
 
   return {
     nodes, protocols, loading, loadingMore, hasMore, filter, activeFilter,
     fetchNodes, loadMoreNodes, speedTest, fetchSpeedTestStatus,
     deleteNode, deleteFailedNodes, activateNode,
-    setProtocols
+    applyConsoleSnapshot
   }
 })

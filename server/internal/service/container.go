@@ -5,24 +5,22 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"v2ray-server/internal/config"
 	"v2ray-server/internal/constants"
 	"v2ray-server/internal/repository"
 	"v2ray-server/pkg/geo"
 	"v2ray-server/pkg/proxy"
+	"v2ray-server/pkg/xray"
 
 	"gorm.io/gorm"
 )
 
 type geoConfig struct{ cfg *config.State }
 
-func (c geoConfig) GeoIPPath() string { return c.cfg.SystemMeta().Paths.GeoIP }
-func (c geoConfig) GeoSitePath() string {
-	return c.cfg.SystemMeta().Paths.GeoSite
-}
-func (c geoConfig) GeoDir() string { return c.cfg.SystemMeta().Paths.GeoDir }
+func (c geoConfig) GeoIPPath() string   { return c.cfg.SystemMeta().Paths.GeoIP }
+func (c geoConfig) GeoSitePath() string { return c.cfg.SystemMeta().Paths.GeoSite }
+func (c geoConfig) GeoDir() string      { return c.cfg.SystemMeta().Paths.GeoDir }
 func (c geoConfig) GeoUpdateURL() (string, string, bool) {
 	return c.cfg.GeoUpdateURL()
 }
@@ -32,6 +30,7 @@ type Container struct {
 	Log          *LogService
 	Subscription *SubscriptionService
 	Xray         *XrayService
+	Tun          *TunService
 	Node         *NodeService
 	Proxy        *proxy.Manager
 	Geo          *geo.Manager
@@ -49,9 +48,43 @@ func Init(db *gorm.DB, cfg *config.State) (*Container, error) {
 
 	nodeRepo := repository.NewNodeRepository(db)
 
-	logSvc := NewLogService(db)
+	paths := cfg.SystemMeta().Paths
+	meta := cfg.SystemMeta().Xray
+	logSvc := NewLogService(db, paths.XrayLogPath, paths.TunLogPath, paths.ServerLogPath)
 	subSvc := NewSubscriptionService(db, logSvc, nodeRepo)
-	xraySvc := NewXrayService(nodeRepo, cfg, logSvc)
+
+	// user / root 两个 Manager 只差身份、日志路径与 pid 路径；构造逻辑复用一处，
+	// 「只把 warn/error 入库」的过滤规则也就只有一份（xray 日志量极大，TUN 模式尤甚）。
+	newManager := func(tag string, asRoot bool, logPath, pidPath string) *xray.Manager {
+		return xray.NewManager(xray.Options{
+			Binary:   meta.Binary,
+			AssetDir: paths.GeoDir,
+			AsRoot:   asRoot,
+			LogFile:  logPath,
+			PidFile:  pidPath,
+			OnLog: func(level, line string) {
+				if level == constants.LevelWarn || level == constants.LevelError {
+					_ = logSvc.LogLevel(tag, level, line, nil)
+				}
+			},
+		})
+	}
+	userMgr := newManager(constants.TagXray, false, paths.XrayLogPath, paths.XrayPidPath)
+	rootMgr := newManager(constants.TagTun, true, paths.TunLogPath, paths.TunPidPath)
+
+	userMgr.CleanupStale(paths.XrayConfigPath)
+	rootMgr.CleanupStale(paths.TunConfigPath)
+	logSvc.TruncateFiles() // 残留进程已回收，清空上一次运行的日志文件
+
+	if err := xray.InjectAPIConfig(paths.XrayConfigPath, constants.XrayAPIPort); err != nil {
+		return nil, fmt.Errorf("inject xray api config: %w", err)
+	}
+
+	tunSvc := NewTunService(rootMgr, userMgr, cfg, logSvc)
+	xraySvc := NewXrayService(nodeRepo, cfg, logSvc, userMgr, tunSvc)
+	userMgr.SetCrashCallback(xraySvc.handleCrash)
+	rootMgr.SetCrashCallback(tunSvc.handleRootCrash)
+	tunSvc.SetRootStartedCallback(xraySvc.applyActiveOutbound)
 	nodeSvc := NewNodeService(xraySvc, nodeRepo, cfg, logSvc)
 	proxyMgr := proxy.NewManager(proxy.Options{
 		HTTPPort:  constants.ProxyHTTPPort,
@@ -59,16 +92,13 @@ func Init(db *gorm.DB, cfg *config.State) (*Container, error) {
 	})
 	geoMgr := geo.NewManager(geoConfig{cfg: cfg})
 
-	xraySvc.GetManager().SetLogCallback(func(level, message string) {
-		_ = logSvc.LogLevel(constants.TagXray, level, message, nil)
-	})
-
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Container{
 		Config:       cfg,
 		Log:          logSvc,
 		Subscription: subSvc,
 		Xray:         xraySvc,
+		Tun:          tunSvc,
 		Node:         nodeSvc,
 		Proxy:        proxyMgr,
 		Geo:          geoMgr,
@@ -76,17 +106,13 @@ func Init(db *gorm.DB, cfg *config.State) (*Container, error) {
 		cancel:       cancel,
 	}
 
-	// TODO(v0.3.0): 删除此迁移清理逻辑(已迁移到 DB)
-	if home := cfg.SystemMeta().Home; home != "" {
-		oldCache := filepath.Join(home, "speedtest.cache.json")
-		if _, err := os.Stat(oldCache); err == nil {
-			if err := os.Remove(oldCache); err != nil {
-				_ = logSvc.Error(constants.TagSpeedtest, "清理旧 speedtest cache 失败", map[string]any{"error": err.Error()})
-			} else {
-				_ = logSvc.Info(constants.TagSpeedtest, "已清理旧 speedtest.cache.json", nil)
-			}
+	go func() {
+		if err := xraySvc.Start(); err != nil {
+			_ = logSvc.Error(constants.TagXray, "vxray 启动时自动启动 xray 失败", map[string]any{"error": err.Error()})
 		}
-	}
+	}()
+
+	_ = logSvc.Info(constants.TagApp, "vxray 已启动", map[string]any{"home": cfg.SystemMeta().Home})
 
 	return c, nil
 }
@@ -126,6 +152,10 @@ func (c *Container) Close() error {
 
 	if c.cancel != nil {
 		c.cancel()
+	}
+
+	if c.Tun != nil {
+		c.Tun.Shutdown()
 	}
 
 	if err := c.Xray.Stop(); err != nil {

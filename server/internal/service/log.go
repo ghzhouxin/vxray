@@ -3,8 +3,7 @@ package service
 import (
 	"encoding/json"
 	"fmt"
-	"log"
-	"sync/atomic"
+	"os"
 	"time"
 
 	"v2ray-server/internal/constants"
@@ -15,24 +14,15 @@ import (
 )
 
 type LogService struct {
-	repo *repository.LogRepository
+	repo         *repository.LogRepository
+	logFilePaths []string // vxray 托管的日志文件，Clear 时一并清空
 }
 
-type OperationLog struct {
-	ID   string
-	logs *LogService
+func NewLogService(db *gorm.DB, logFilePaths ...string) *LogService {
+	return &LogService{repo: repository.NewLogRepository(db), logFilePaths: logFilePaths}
 }
 
-var operationSeq uint64
-
-func NewLogService(db *gorm.DB) *LogService {
-	return &LogService{repo: repository.NewLogRepository(db)}
-}
-
-func (s *LogService) Create(tag, message string, detail any) error {
-	return s.createEntry("", tag, message, detail)
-}
-
+// marshalDetail 序列化 detail 为 JSON 字符串；nil 返回空串。
 func marshalDetail(detail any) string {
 	if detail == nil {
 		return ""
@@ -44,139 +34,71 @@ func marshalDetail(detail any) string {
 	return string(data)
 }
 
-func (s *LogService) createEntry(operationID, tag, message string, detail any) error {
+// create 写入一条日志。level 为 debug/info/warn/error。
+func (s *LogService) create(tag, level, message string, detail any) error {
 	now := time.Now()
-	log := model.Log{
-		OperationID: operationID,
-		Tag:         tag,
-		Message:     message,
-		Detail:      marshalDetail(detail),
-		CreatedAt:   now,
-		UpdatedAt:   now,
+	entry := model.Log{
+		Level:     level,
+		Tag:       tag,
+		Message:   message,
+		Detail:    marshalDetail(detail),
+		CreatedAt: now,
+		UpdatedAt: now,
 	}
-
-	return s.repo.Create(&log)
+	return s.repo.Create(&entry)
 }
 
+// LogLevel 写入指定级别的日志。xray 进程日志回调走这里。
 func (s *LogService) LogLevel(tag, level, message string, detail any) error {
-	return s.Create(tag, message, mergeLogDetail(level, detail))
+	return s.create(tag, level, message, detail)
 }
 
 func (s *LogService) Info(tag, message string, detail any) error {
-	return s.LogLevel(tag, "info", message, detail)
+	return s.LogLevel(tag, constants.LevelInfo, message, detail)
 }
 
 func (s *LogService) Error(tag, message string, detail any) error {
-	return s.LogLevel(tag, "error", message, detail)
+	return s.LogLevel(tag, constants.LevelError, message, detail)
 }
 
+// --- Tagged logger ---
+
 type TaggedLogger struct {
-	logs *LogService
-	tag  string
+	logSvc *LogService
+	tag    string
 }
 
 func (s *LogService) NewTaggedLogger(tag string) *TaggedLogger {
-	return &TaggedLogger{logs: s, tag: tag}
+	return &TaggedLogger{logSvc: s, tag: tag}
 }
 
-func (l *TaggedLogger) Info(message string, detail map[string]any) {
-	if l.logs != nil {
-		_ = l.logs.Info(l.tag, message, detail)
-	}
+func (l *TaggedLogger) Info(message string, detail any) {
+	_ = l.logSvc.Info(l.tag, message, detail)
 }
 
-func (l *TaggedLogger) Error(message string, detail map[string]any) {
-	if l.logs != nil {
-		_ = l.logs.Error(l.tag, message, detail)
-	}
+func (l *TaggedLogger) Error(message string, detail any) {
+	_ = l.logSvc.Error(l.tag, message, detail)
 }
 
-func (s *LogService) StartOperation(tag, message string, detail any) (*OperationLog, error) {
-	operationID := fmt.Sprintf("%d-%d", time.Now().UnixNano(), atomic.AddUint64(&operationSeq, 1))
-	if err := s.createEntry(operationID, tag, message, mergeLogDetail("info", detail)); err != nil {
-		return nil, err
-	}
-	return &OperationLog{ID: operationID, logs: s}, nil
-}
-
-func (s *LogService) RunOperation(tag, message string, detail any, fn func() error) error {
-	op, opErr := s.StartOperation(tag, message, detail)
-	if opErr != nil {
-		log.Printf("LogService: 启动操作日志失败 tag=%s message=%s err=%v", tag, message, opErr)
-	}
-	err := fn()
-	if err != nil {
-		if op != nil {
-			_ = op.Fail(message+"失败", map[string]any{"error": err.Error()})
-		}
-		return err
-	}
-	if op != nil {
-		_ = op.Success(message+"完成", nil)
-	}
-	return nil
-}
-
-func (s *LogService) updateOperation(operationID, message string, detail any) error {
-	updates := map[string]any{
-		"message":    message,
-		"updated_at": time.Now(),
-	}
-	if detail != nil {
-		updates["detail"] = marshalDetail(detail)
-	}
-	return s.repo.UpdateOperation(operationID, updates)
-}
-
-func (o *OperationLog) Update(message string, detail any) error {
-	if o == nil || o.logs == nil || o.ID == "" {
-		return nil
-	}
-	return o.logs.updateOperation(o.ID, message, mergeLogDetail("info", detail))
-}
-
-func (o *OperationLog) Success(message string, detail any) error {
-	return o.Update(message, detail)
-}
-
-func (o *OperationLog) Fail(message string, detail any) error {
-	if o == nil || o.logs == nil || o.ID == "" {
-		return nil
-	}
-	return o.logs.updateOperation(o.ID, message, mergeLogDetail("error", detail))
-}
+// --- Read ---
 
 func (s *LogService) List(filter model.LogFilter) ([]model.Log, string, error) {
 	return s.repo.FindByFilter(filter)
 }
 
+// TruncateFiles 清空托管的日志文件（每次启动执行：文件日志只保留当次运行，
+// 跨会话的日志查询走 DB 的 7 天保留）。文件以追加模式写入，truncate 不会产生稀疏空洞。
+func (s *LogService) TruncateFiles() {
+	for _, path := range s.logFilePaths {
+		_ = os.Truncate(path, 0)
+	}
+}
+
+// Clear 全盘清理：删除 DB 日志并清空托管的日志文件。
 func (s *LogService) Clear() (int64, error) {
+	s.TruncateFiles()
 	return s.repo.DeleteAll()
 }
 
-func (s *LogService) GetTags() []string {
-	return constants.LogTags
-}
-
-func (s *LogService) GetLevels() []string {
-	return constants.LogLevels
-}
-
-func mergeLogDetail(level string, detail any) map[string]any {
-	merged := map[string]any{"level": level}
-	switch value := detail.(type) {
-	case nil:
-		return merged
-	case map[string]any:
-		for k, v := range value {
-			merged[k] = v
-		}
-	case map[string]string:
-		for k, v := range value {
-			merged[k] = v
-		}
-	default:
-		merged["data"] = value
-	}
-	return merged
-}
+func (s *LogService) GetTags() []string   { return constants.LogTags }
+func (s *LogService) GetLevels() []string { return constants.LogLevels }

@@ -1,13 +1,13 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { subscriptionApi } from '@/api'
-import type { Subscription, SubscriptionBatchUpdateResult, SubscriptionFormData } from '@/types'
+import type { ConsoleSnapshot, Subscription, SubscriptionBatchUpdateResult, SubscriptionFormData } from '@/types'
 
 export const useSubscriptionStore = defineStore('subscription', () => {
   const subscriptions = ref<Subscription[]>([])
 
-  function setSubscriptions(next: Subscription[]) {
-    subscriptions.value = next || []
+  function applyConsoleSnapshot(snapshot: ConsoleSnapshot) {
+    subscriptions.value = snapshot.subscriptions
   }
 
   async function addSubscription(data: SubscriptionFormData) {
@@ -28,9 +28,13 @@ export const useSubscriptionStore = defineStore('subscription', () => {
     subscriptions.value = subscriptions.value.filter(s => s.id !== id)
   }
 
-  async function refreshSubscriptions(ids?: number[]): Promise<SubscriptionBatchUpdateResult> {
-    return subscriptionApi.refreshSubscriptions(ids?.length ? { ids } : undefined)
+  async function refreshSubscriptions(ids?: number[], onProgress?: (progress: any) => void): Promise<SubscriptionBatchUpdateResult | void> {
+    if (onProgress) {
+      await subscriptionApi.refreshSubscriptions(ids?.length ? { ids } : undefined, onProgress)
+      return
+    }
+    return subscriptionApi.refreshSubscriptions(ids?.length ? { ids } : undefined) as Promise<SubscriptionBatchUpdateResult>
   }
 
-  return { subscriptions, setSubscriptions, addSubscription, updateSubscription, deleteSubscription, refreshSubscriptions }
+  return { subscriptions, applyConsoleSnapshot, addSubscription, updateSubscription, deleteSubscription, refreshSubscriptions }
 })

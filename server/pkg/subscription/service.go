@@ -9,17 +9,7 @@ import (
 	"v2ray-server/pkg/types"
 )
 
-type URLSanitizer func(url string) string
-
-type Service struct {
-	sanitizers []URLSanitizer
-}
-
 const maxParseConcurrency = 32
-
-func NewService(sanitizers ...URLSanitizer) *Service {
-	return &Service{sanitizers: sanitizers}
-}
 
 // protocolPrefix 提取协议前缀用于日志，避免暴露 trojan://password@host 等凭证
 func protocolPrefix(url string) string {
@@ -31,14 +21,16 @@ func protocolPrefix(url string) string {
 	return "unknown://"
 }
 
-func (s *Service) ParseNodesWithDedup(urls []string) *types.ParseResult {
+// ParseNodesWithDedup 并发解析节点 URL，按 IdentityKey 去重。
+// 返回 (去重后的节点, 解析失败数)。
+func ParseNodesWithDedup(urls []string) ([]*types.ParsedNode, int) {
 	type slot struct {
 		node *types.ParsedNode
 		ok   bool
 	}
 	results := make([]slot, len(urls))
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, maxParseConcurrency) // limit concurrency to avoid exhausting resources
+	sem := make(chan struct{}, maxParseConcurrency)
 
 	for i, u := range urls {
 		wg.Add(1)
@@ -51,15 +43,6 @@ func (s *Service) ParseNodesWithDedup(urls []string) *types.ParseResult {
 				}
 			}()
 
-			for _, sanitize := range s.sanitizers {
-				if cleaned := sanitize(url); cleaned == "" {
-					log.Printf("subscription: sanitized out %s", protocolPrefix(url))
-					return
-				} else {
-					url = cleaned
-				}
-			}
-
 			node, err := Parse(url)
 			if err != nil {
 				log.Printf("subscription: parse failed for %s: %v", protocolPrefix(url), err)
@@ -71,10 +54,12 @@ func (s *Service) ParseNodesWithDedup(urls []string) *types.ParseResult {
 
 	wg.Wait()
 
+	failed := 0
 	nodesMap := make(map[string]*types.ParsedNode)
 	nodes := make([]*types.ParsedNode, 0, len(urls))
 	for _, s := range results {
 		if !s.ok {
+			failed++
 			continue
 		}
 		key := s.node.IdentityKey()
@@ -83,9 +68,5 @@ func (s *Service) ParseNodesWithDedup(urls []string) *types.ParseResult {
 			nodes = append(nodes, s.node)
 		}
 	}
-
-	return &types.ParseResult{
-		Nodes: nodes,
-		Total: len(urls),
-	}
+	return nodes, failed
 }

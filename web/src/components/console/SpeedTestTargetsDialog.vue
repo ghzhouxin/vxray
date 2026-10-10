@@ -23,7 +23,7 @@
           </div>
         </div>
 
-        <div v-for="(target, idx) in targets" :key="target.url" class="card" :class="{ expanded: expandedKey === idx }">
+        <div v-for="(target, idx) in targets" :key="target.url" class="card" :class="{ expanded: expandedKey === idx, pinned: target.pinned }">
           <div class="card-head">
             <AppIcon :src="target.icon" :name="target.name" :size="18" />
             <strong class="card-title">{{ target.name }}</strong>
@@ -33,6 +33,16 @@
                 <IconButton label="保存" :size="ICON_BUTTON_SIZE_SM" tone="primary" :working="settingsStore.settingsSaving" :disabled="settingsStore.settingsSaving" @click="handleSubmit"><Check /></IconButton>
               </template>
               <template v-else>
+                <IconButton
+                  :tooltip="target.pinned ? '取消固定' : '固定（轮流测速必须通过）'"
+                  :size="ICON_BUTTON_SIZE_SM"
+                  :tone="target.pinned ? 'primary' : 'muted'"
+                  :disabled="settingsStore.settingsSaving"
+                  @click="handleTogglePin(idx)"
+                >
+                  <StarFilled v-if="target.pinned" />
+                  <Star v-else />
+                </IconButton>
                 <IconButton tooltip="编辑" :size="ICON_BUTTON_SIZE_SM" tone="muted" :disabled="settingsStore.settingsSaving" @click="handleStartEdit(idx)"><EditPen /></IconButton>
                 <IconButton tooltip="删除" :size="ICON_BUTTON_SIZE_SM" tone="danger" :disabled="settingsStore.settingsSaving" @click="handleDelete(idx)"><Delete /></IconButton>
               </template>
@@ -58,10 +68,11 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Check, Close, Delete, EditPen, Plus } from '@element-plus/icons-vue'
+import { Check, Close, Delete, EditPen, Plus, Star, StarFilled } from '@element-plus/icons-vue'
 import { useSettingsStore } from '@/stores'
 import { ICON_BUTTON_SIZE_LG, ICON_BUTTON_SIZE_SM } from '@/constants'
 import { msg } from '@/utils/message'
+import type { SpeedTestTarget } from '@/types'
 import { useCardEditor } from '@/composables/useCardEditor'
 import AppDialog from '@/components/AppDialog.vue'
 import AppIcon from '@/components/AppIcon.vue'
@@ -94,7 +105,6 @@ async function handleSubmit() {
   if (!name) { msg.warning('请输入名称'); return }
   if (!url) { msg.warning('请输入 URL'); return }
 
-  const previous = [...targets.value]
   const next = [...targets.value]
   if (expandedKey.value === 'new') {
     next.push({ name, url, latency: 0, ...(icon ? { icon } : {}) })
@@ -102,27 +112,34 @@ async function handleSubmit() {
     const existing = targets.value[expandedKey.value]
     next[expandedKey.value] = { ...existing, name, url, icon: icon || undefined }
   }
-  settingsStore.updateWebsiteTargets(next)
-  try {
-    await settingsStore.saveUserSettings()
+  if (await persistTargets(next)) {
     expandedKey.value = null
     resetForm()
-  } catch (e) {
-    settingsStore.settings.speedtest.website_targets = previous
-    console.warn('[SpeedTestTargetsDialog] 保存失败', e)
-    msg.error('保存失败')
   }
 }
 
+async function handleTogglePin(idx: number) {
+  const next = [...targets.value]
+  next[idx] = { ...next[idx], pinned: !next[idx].pinned }
+  await persistTargets(next)
+}
+
 async function handleDelete(idx: number) {
+  await persistTargets(targets.value.filter((_, i) => i !== idx))
+}
+
+// persistTargets 乐观更新目标列表后保存，失败时回滚并提示。
+async function persistTargets(next: SpeedTestTarget[]): Promise<boolean> {
   const previous = [...targets.value]
-  settingsStore.updateWebsiteTargets(targets.value.filter((_, i) => i !== idx))
+  settingsStore.updateWebsiteTargets(next)
   try {
     await settingsStore.saveUserSettings()
+    return true
   } catch (e) {
-    settingsStore.settings.speedtest.website_targets = previous
-    console.warn('[SpeedTestTargetsDialog] 删除失败', e)
-    msg.error('删除失败')
+    settingsStore.updateWebsiteTargets(previous)
+    console.warn('[SpeedTestTargetsDialog] 保存失败', e)
+    msg.error('保存失败')
+    return false
   }
 }
 </script>

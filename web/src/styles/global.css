@@ -50,7 +50,6 @@
   --row-height-lg: 44px;
   --row-height: 34px;
   --row-height-sm: 28px;
-  --row-height-xs: 24px;
   --row-height-xxs: 20px;
 
   /* Size — Layout Dimensions */
@@ -416,6 +415,10 @@ body,
 .manager .card.expanded {
   border-color: var(--border-active);
   background: var(--bg-active);
+}
+
+.manager .card.pinned {
+  border-color: var(--primary);
 }
 
 .manager .card-head {

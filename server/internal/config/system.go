@@ -18,10 +18,16 @@ type SystemMeta struct {
 
 type PathsMeta struct {
 	Database       string `json:"database"`
+	ServerLogPath  string `json:"server_log_path"`
 	GeoDir         string `json:"geo_dir"`
 	XrayConfigPath string `json:"xray_config_path"`
+	XrayLogPath    string `json:"xray_log_path"`
+	XrayPidPath    string `json:"xray_pid_path"`
 	GeoIP          string `json:"geoip"`
 	GeoSite        string `json:"geosite"`
+	TunConfigPath  string `json:"tun_config_path"`
+	TunLogPath     string `json:"tun_log_path"`
+	TunPidPath     string `json:"tun_pid_path"`
 }
 
 type ServerMeta struct {
@@ -63,14 +69,22 @@ func buildSystemMeta(home string) SystemMeta {
 		Home: home,
 		Paths: PathsMeta{
 			Database:       filepath.Join(home, "data/vxray.db"),
+			ServerLogPath:  filepath.Join(home, "logs/server.log"),
 			GeoDir:         filepath.Join(home, "geo"),
 			XrayConfigPath: filepath.Join(home, "xray/config.json"),
+			XrayLogPath:    filepath.Join(home, "xray/xray.log"),
+			XrayPidPath:    filepath.Join(home, "xray/xray.pid"),
 			GeoIP:          filepath.Join(home, "geo/geoip.dat"),
 			GeoSite:        filepath.Join(home, "geo/geosite.dat"),
+			TunConfigPath:  filepath.Join(home, "xray/tun-config.json"),
+			TunLogPath:     filepath.Join(home, "xray/tun.log"),
+			TunPidPath:     filepath.Join(home, "xray/tun.pid"),
 		},
 		Server: ServerMeta{Host: "127.0.0.1", Port: 11888},
-		Xray:   XrayMeta{Binary: "xray"},
-		Web:    WebMeta{Root: ""},
+		Xray: XrayMeta{
+			Binary: "xray",
+		},
+		Web: WebMeta{Root: ""},
 		Assets: AssetsMeta{
 			GeoSources: map[string]GeoSource{
 				"loyalsoldier": {

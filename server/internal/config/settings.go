@@ -11,6 +11,7 @@ type SpeedTestTarget struct {
 	Name     string `json:"name"`
 	URL      string `json:"url"`
 	Icon     string `json:"icon,omitempty"`
+	Pinned   bool   `json:"pinned,omitempty"`
 	Latency  int64  `json:"latency"`
 	Error    string `json:"error,omitempty"`
 	TestedAt int64  `json:"tested_at,omitempty"`
@@ -29,7 +30,7 @@ type GeoSettings struct {
 
 const (
 	defaultTimeout     = 2000 * time.Millisecond
-	defaultConcurrency = 64
+	defaultConcurrency = 32
 )
 
 func DefaultUserSettings() UserSettings {
