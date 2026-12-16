@@ -30,7 +30,6 @@ type Container struct {
 	Log          *LogService
 	Subscription *SubscriptionService
 	Xray         *XrayService
-	Tun          *TunService
 	Node         *NodeService
 	Proxy        *proxy.Manager
 	Geo          *geo.Manager
@@ -63,6 +62,10 @@ func Init(db *gorm.DB, cfg *config.State) (*Container, error) {
 			LogFile:  logPath,
 			PidFile:  pidPath,
 			OnLog: func(level, line string) {
+				if access, ok := xray.ParseAccessLine(line); ok {
+					logSvc.RecordAccess(access.Inbound, access.Target, access.Outbound, access.Rejected)
+					return
+				}
 				if level == constants.LevelWarn || level == constants.LevelError {
 					logSvc.Emit(tag, level, line, nil)
 				}
@@ -91,21 +94,18 @@ func Init(db *gorm.DB, cfg *config.State) (*Container, error) {
 			return ports.HTTPPort, ports.SOCKSPort
 		},
 	})
-	tunSvc := NewTunService(rootMgr, userMgr, proxyMgr, cfg, logSvc)
-	xraySvc := NewXrayService(nodeRepo, cfg, logSvc, userMgr, tunSvc)
+	ctx, cancel := context.WithCancel(context.Background())
+	xraySvc := NewXrayService(ctx, nodeRepo, cfg, logSvc, userMgr, rootMgr, proxyMgr)
 	userMgr.SetCrashCallback(xraySvc.handleCrash)
-	rootMgr.SetCrashCallback(tunSvc.handleRootCrash)
-	tunSvc.SetProxyOutboundProvider(xraySvc.ActiveOutbound)
-	nodeSvc := NewNodeService(xraySvc, nodeRepo, cfg, logSvc)
+	rootMgr.SetCrashCallback(xraySvc.handleRootCrash)
+	nodeSvc := NewNodeService(ctx, xraySvc, nodeRepo, cfg, logSvc)
 	geoMgr := geo.NewManager(geoConfig{cfg: cfg})
 
-	ctx, cancel := context.WithCancel(context.Background())
 	c := &Container{
 		Config:       cfg,
 		Log:          logSvc,
 		Subscription: subSvc,
 		Xray:         xraySvc,
-		Tun:          tunSvc,
 		Node:         nodeSvc,
 		Proxy:        proxyMgr,
 		Geo:          geoMgr,
@@ -161,11 +161,7 @@ func (c *Container) Close() error {
 		c.cancel()
 	}
 
-	if c.Tun != nil {
-		c.Tun.Shutdown()
-	}
-
-	err := c.Xray.Stop()
+	err := c.Xray.Close()
 	if c.Log != nil {
 		c.Log.Close()
 	}

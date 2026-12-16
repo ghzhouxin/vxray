@@ -34,7 +34,18 @@ func Init(path string) (*gorm.DB, error) {
 	if err := repository.PrepareLogIndexes(db); err != nil {
 		return nil, err
 	}
+	reclaimFreePages(db)
 	return db, nil
+}
+
+// reclaimFreePages 在存在大量历史删除留下的空闲页（> 2000 页 ≈ 8MB）时自动执行 VACUUM 归还磁盘空间。
+func reclaimFreePages(db *gorm.DB) {
+	const freelistThreshold = 2000
+	var freePages int64
+	if err := db.Raw("PRAGMA freelist_count").Scan(&freePages).Error; err != nil || freePages <= freelistThreshold {
+		return
+	}
+	_ = db.Exec("VACUUM").Error
 }
 
 func Close(db *gorm.DB) error {

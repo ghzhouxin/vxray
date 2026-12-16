@@ -1,4 +1,5 @@
-export type LogViewMode = 'all' | 'error' | 'event' | 'core'
+export type LogViewMode = 'all' | 'error' | 'event' | 'core' | 'traffic'
+export type TrafficRouteFilter = 'all' | 'proxy' | 'direct' | 'block'
 
 export interface Log {
   id: number
@@ -14,4 +15,17 @@ export interface LogListResponse {
   items: Log[]
   has_more: boolean
   next_before_id: number
+}
+
+export interface AccessLog {
+  id: number
+  inbound: string
+  target: string
+  outbound: string
+  rejected?: boolean
+  created_at: string
+}
+
+export interface AccessLogListResponse {
+  items: AccessLog[]
 }

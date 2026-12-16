@@ -1,8 +1,6 @@
 package api
 
 import (
-	"errors"
-
 	"github.com/gin-gonic/gin"
 	"v2ray-server/internal/dto"
 	"v2ray-server/internal/model"
@@ -78,20 +76,11 @@ func (h *NodeHandler) SpeedTestByFilter(c *gin.Context) {
 		Filter: buildNodeActionFilter(req.Filter),
 	}
 
-	if _, err := h.services.Node.StartSpeedTestJob(selection); err != nil {
-		if errors.Is(err, service.ErrNodeSpeedTestRunning) {
-			response.Conflict(c, "已有节点测速任务执行中", h.services.Node.SpeedTestStatus())
-			return
-		}
-		response.InternalError(c, err.Error())
+	if handleError(c, h.services.Node.StartSpeedTestJob(selection)) {
 		return
 	}
 
 	h.streamSpeedTest(c)
-}
-
-func (h *NodeHandler) SpeedTestStatus(c *gin.Context) {
-	response.Success(c, h.services.Node.SpeedTestStatus())
 }
 
 func (h *NodeHandler) CancelSpeedTest(c *gin.Context) {

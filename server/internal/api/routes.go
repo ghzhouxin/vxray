@@ -41,7 +41,6 @@ func SetupRoutes(r *gin.Engine, services *service.Container) {
 		nodes := api.Group("/nodes")
 		{
 			nodes.GET("", nodeHandler.List)
-			nodes.GET("/speedtest/status", nodeHandler.SpeedTestStatus)
 			nodes.POST("/speedtest", nodeHandler.SpeedTestByFilter)
 			nodes.POST("/speedtest/cancel", nodeHandler.CancelSpeedTest)
 			nodes.POST("/:id/activate", nodeHandler.SetActive)
@@ -93,6 +92,8 @@ func SetupRoutes(r *gin.Engine, services *service.Container) {
 		{
 			logs.GET("", logHandler.List)
 			logs.DELETE("", logHandler.Clear)
+			logs.GET("/access", logHandler.ListAccess)
+			logs.DELETE("/access", logHandler.ClearAccess)
 		}
 
 		api.GET("/clash", clashHandler.Subscription)

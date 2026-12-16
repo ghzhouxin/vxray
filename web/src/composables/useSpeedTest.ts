@@ -1,11 +1,9 @@
 import { computed, ref } from 'vue'
 import { useNodeStore, useOperationStore, useSettingsStore, useXrayStore } from '@/stores'
-import { NODE_REFRESH_INTERVAL, SPEED_TEST_STATUS_POLL_INTERVAL, SPEED_TEST_FAILED } from '@/constants'
+import { SPEED_TEST_FAILED } from '@/constants'
 import { handleError, msg } from '@/utils/message'
-import { SSERequestError } from '@/utils/sse'
-import { useAutoRefresh } from './useAutoRefresh'
 import { useActionExecutor } from './useActionExecutor'
-import type { NodeFilterBase, NodeLatencyStatus, NodeSpeedTestStatus, Node, RefreshContext } from '@/types'
+import type { Node, NodeFilterBase, NodeLatencyStatus, OperationProgress, RefreshContext } from '@/types'
 
 export function useSpeedTest(ctx: RefreshContext) {
   const nodeStore = useNodeStore()
@@ -16,15 +14,7 @@ export function useSpeedTest(ctx: RefreshContext) {
   const { execute } = useActionExecutor()
 
   const autoSpeedTestPending = ref(false)
-
-  const { start: startStatusPolling, stop: stopStatusPolling } = useAutoRefresh(
-    () => pollSpeedTestStatus(), SPEED_TEST_STATUS_POLL_INTERVAL,
-    { autoStart: false, onError: e => handleError(e, '刷新测速状态失败') }
-  )
-  const { start: startNodeRefresh, stop: stopNodeRefresh } = useAutoRefresh(
-    () => nodeStore.fetchNodes(undefined, true), NODE_REFRESH_INTERVAL,
-    { autoStart: false, onError: e => handleError(e, '刷新节点失败') }
-  )
+  let localStreamActive = false
 
   const speedTestTaskStatus = computed(() => {
     const active = operationStore.active
@@ -32,52 +22,28 @@ export function useSpeedTest(ctx: RefreshContext) {
     return {
       title: '节点测速',
       completed: active.completed, total: active.total,
-      available: active.success, timeout: active.failed, failed: active.failed
+      available: active.success, failed: active.failed
     }
   })
 
-  function restoreRunningJob(status: NodeSpeedTestStatus, message: string) {
-    const progress = status.progress || null
-    if (progress) operationStore.applyProgress(progress)
-    startStatusPolling()
-    startNodeRefresh()
-    msg.warning(message)
-  }
-
-  async function pollSpeedTestStatus() {
-    try {
-      const status = await nodeStore.fetchSpeedTestStatus()
-      const progress = status.progress || null
-      if (status.running) { if (progress) operationStore.applyProgress(progress); return }
-      stopStatusPolling()
-      stopNodeRefresh()
-      if (progress && operationStore.type === 'node_speedtest') {
-        operationStore.applyProgress(progress)
-        operationStore.clear()
-        await refreshConsoleAndNodes().catch(e => { console.warn(e); /* 静默刷新，不干扰用户 */ })
-      }
-    } catch (e) { console.warn(e); /* 静默刷新，不干扰用户 */ }
-  }
-
-  async function restoreSpeedTestStatus() {
-    const status = await nodeStore.fetchSpeedTestStatus()
-    if (status.running) restoreRunningJob(status, '测速任务恢复中')
-  }
-
-  function getRunningSpeedTestStatus(error: unknown): NodeSpeedTestStatus | null {
-    if (!(error instanceof SSERequestError) || error.status !== 409) return null
-    const body = error.data as { data?: NodeSpeedTestStatus } | null
-    if (!body?.data) return null
-    return body.data
+  // syncRuntimeSpeedTest 接收 /api/events 推送的后台节点测速进度：
+  // 页面刷新或多标签页打开时自动恢复进度条，任务结束时自动刷新节点表，彻底替代状态轮询。
+  function syncRuntimeSpeedTest(progress?: OperationProgress) {
+    if (localStreamActive) return
+    if (progress && progress.status === 'running') {
+      operationStore.applyProgress(progress)
+      return
+    }
+    if (operationStore.type === 'node_speedtest') {
+      operationStore.clear()
+      refreshConsoleAndNodes().catch(() => {})
+    }
   }
 
   async function runNodeSpeedTest(payload: { ids?: number[]; filter?: NodeFilterBase }, successMessage?: string) {
     if (operationStore.running) { msg.warning('当前有测速任务执行中'); return }
-    stopStatusPolling()
-    // 测速期间停掉节点列表全量刷新，延迟由 SSE 事件原地更新，避免整表覆盖竞态
-    stopNodeRefresh()
+    localStreamActive = true
     operationStore.start('node_speedtest')
-    let keepRestoredJob = false
     try {
       const lastProgress = await nodeStore.speedTest(payload, progress => operationStore.applyProgress(progress))
       if (lastProgress?.status === 'empty') { msg.warning(lastProgress.message || '当前筛选无可测速节点'); return }
@@ -86,14 +52,10 @@ export function useSpeedTest(ctx: RefreshContext) {
       await refreshConsoleAndNodes()
       if (successMessage) msg.success(successMessage)
     } catch (error) {
-      const runningStatus = getRunningSpeedTestStatus(error)
-      if (runningStatus) { keepRestoredJob = true; restoreRunningJob(runningStatus, '已有测速任务执行中'); return }
-      await refreshConsoleAndNodes().catch(e => { console.warn(e); /* 静默刷新，不干扰用户 */ })
-      const status = await nodeStore.fetchSpeedTestStatus().catch(e => { console.warn(e); return null })
-      if (status?.running) { keepRestoredJob = true; restoreRunningJob(status, '测速仍在后台执行'); return }
       handleError(error, SPEED_TEST_FAILED)
     } finally {
-      if (!keepRestoredJob) { operationStore.clear(); stopNodeRefresh() }
+      localStreamActive = false
+      operationStore.clear()
     }
   }
 
@@ -141,8 +103,7 @@ export function useSpeedTest(ctx: RefreshContext) {
   }
 
   function cleanup() {
-    stopStatusPolling()
-    stopNodeRefresh()
+    localStreamActive = false
     operationStore.clear()
   }
 
@@ -151,7 +112,7 @@ export function useSpeedTest(ctx: RefreshContext) {
     autoSpeedTestPending,
     handleRetestTimeout, handleSpeedTestAvailable, handleNodeSpeedTest, cancelSpeedTest,
     triggerAutoSpeedTest,
-    restoreSpeedTestStatus,
+    syncRuntimeSpeedTest,
     cleanup
   }
 }

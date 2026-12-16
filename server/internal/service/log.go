@@ -22,7 +22,18 @@ const (
 	logRetention      = 7 * 24 * time.Hour
 	logPruneInterval  = 6 * time.Hour
 	logCloseDrainWait = 2 * time.Second
+	accessBufferCap   = 300
 )
+
+// AccessLog 表示一条纯内存流量路由记录（绝不写 SQLite，专供实时排查流量是否走代理）。
+type AccessLog struct {
+	ID        uint64    `json:"id"`
+	Inbound   string    `json:"inbound"`
+	Target    string    `json:"target"`
+	Outbound  string    `json:"outbound"`
+	Rejected  bool      `json:"rejected,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
 
 type clearReq struct {
 	reply chan clearRes
@@ -48,6 +59,11 @@ type LogService struct {
 
 	subMu sync.Mutex
 	subs  map[chan []model.Log]struct{}
+
+	accessMu   sync.Mutex
+	accessSeq  uint64
+	accessRing []AccessLog
+	accessSubs map[chan AccessLog]struct{}
 }
 
 func NewLogService(db *gorm.DB, logFilePaths ...string) *LogService {
@@ -59,6 +75,8 @@ func NewLogService(db *gorm.DB, logFilePaths ...string) *LogService {
 		stopCh:       make(chan struct{}),
 		doneCh:       make(chan struct{}),
 		subs:         make(map[chan []model.Log]struct{}),
+		accessRing:   make([]AccessLog, 0, accessBufferCap),
+		accessSubs:   make(map[chan AccessLog]struct{}),
 	}
 	go s.worker()
 	return s
@@ -188,11 +206,84 @@ func (s *LogService) broadcast(entries []model.Log) {
 
 func (s *LogService) closeSubscribers() {
 	s.subMu.Lock()
-	defer s.subMu.Unlock()
 	for ch := range s.subs {
 		close(ch)
 	}
 	clear(s.subs)
+	s.subMu.Unlock()
+
+	s.accessMu.Lock()
+	for ch := range s.accessSubs {
+		close(ch)
+	}
+	clear(s.accessSubs)
+	s.accessMu.Unlock()
+}
+
+// RecordAccess 记录一条流量路由命中到内存环形缓冲并实时推送给 SSE 订阅者，不落 SQLite。
+func (s *LogService) RecordAccess(inbound, target, outbound string, rejected bool) {
+	if s.closed.Load() {
+		return
+	}
+	s.accessMu.Lock()
+	s.accessSeq++
+	entry := AccessLog{
+		ID:        s.accessSeq,
+		Inbound:   inbound,
+		Target:    target,
+		Outbound:  outbound,
+		Rejected:  rejected,
+		CreatedAt: time.Now(),
+	}
+	if len(s.accessRing) >= accessBufferCap {
+		copy(s.accessRing, s.accessRing[1:])
+		s.accessRing[len(s.accessRing)-1] = entry
+	} else {
+		s.accessRing = append(s.accessRing, entry)
+	}
+	for ch := range s.accessSubs {
+		select {
+		case ch <- entry:
+		default:
+		}
+	}
+	s.accessMu.Unlock()
+}
+
+// ListAccess 返回内存中的最近流量路由记录（按最新倒序）。
+func (s *LogService) ListAccess() []AccessLog {
+	s.accessMu.Lock()
+	defer s.accessMu.Unlock()
+	n := len(s.accessRing)
+	out := make([]AccessLog, n)
+	for i := 0; i < n; i++ {
+		out[i] = s.accessRing[n-1-i]
+	}
+	return out
+}
+
+func (s *LogService) ClearAccess() {
+	s.accessMu.Lock()
+	s.accessRing = s.accessRing[:0]
+	s.accessMu.Unlock()
+}
+
+func (s *LogService) SubscribeAccess() (<-chan AccessLog, func()) {
+	ch := make(chan AccessLog, 64)
+	s.accessMu.Lock()
+	if s.closed.Load() {
+		close(ch)
+		s.accessMu.Unlock()
+		return ch, func() {}
+	}
+	s.accessSubs[ch] = struct{}{}
+	s.accessMu.Unlock()
+
+	return ch, func() {
+		s.accessMu.Lock()
+		delete(s.accessSubs, ch)
+		s.accessMu.Unlock()
+	}
 }
 
 func (s *LogService) pruneExpired() {

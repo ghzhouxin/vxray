@@ -91,9 +91,11 @@
       ref="logPanelRef"
       v-model:collapsed="logsCollapsed"
       v-model:view="logView"
+      v-model:route-filter="logRouteFilter"
       v-model:keyword="logKeyword"
       v-model:expanded-id="logExpandedId"
       :logs="logs"
+      :access-logs="accessLogs"
       :buffered-count="logBufferedCount"
       :loading="logLoading"
       :has-more="logHasMore"
@@ -154,7 +156,7 @@ import { useConsoleHandlers, useConsoleLogs, useConsoleRefresh, useModalState, u
 import { API_BASE_URL } from '@/constants'
 import { copyText } from '@/utils/clipboard'
 import { handleError, setLogJumpHandler } from '@/utils/message'
-import type { Log, Node, XrayStatusResponse } from '@/types'
+import type { AccessLog, Log, Node, XrayStatusResponse } from '@/types'
 
 const NodeDetailDialog = defineAsyncComponent(() => import('@/components/console/NodeDetailDialog.vue'))
 const RuntimeDialog = defineAsyncComponent(() => import('@/components/console/RuntimeDialog.vue'))
@@ -177,8 +179,10 @@ const logPanelRef = ref()
 const {
   collapsed: logsCollapsed,
   view: logView,
+  routeFilter: logRouteFilter,
   keyword: logKeyword,
   logs,
+  accessLogs,
   bufferedCount: logBufferedCount,
   loading: logLoading,
   hasMore: logHasMore,
@@ -186,6 +190,7 @@ const {
   expandedId: logExpandedId,
   hasUnreadError,
   pushLogs,
+  pushAccessLog,
   loadMore: loadMoreLogs,
   flushBufferedLogs,
   clearLogs,
@@ -210,7 +215,7 @@ const {
   autoSpeedTestPending,
   handleRetestTimeout, handleSpeedTestAvailable, handleNodeSpeedTest, cancelSpeedTest,
   triggerAutoSpeedTest,
-  restoreSpeedTestStatus, cleanup: cleanupSpeedTest
+  syncRuntimeSpeedTest, cleanup: cleanupSpeedTest
 } = useSpeedTest(refreshContext)
 
 const activeTaskStatus = computed(() => {
@@ -292,7 +297,6 @@ onKeyStroke(matchKey('KeyS'), onKey(handleUpdateAllSubscriptions, () => batchUpd
 async function loadPageData() {
   await refreshConsole()
   await Promise.all([refreshNodes(), settingsStore.fetchConfigView()])
-  await restoreSpeedTestStatus()
 }
 
 function openNodeDetail(node: Node) { selectedNode.value = node; openModal('nodeDetail') }
@@ -304,14 +308,21 @@ async function copyDiagnosticSnapshot() {
   const modeText = !xrayStore.isRunning
     ? '已停止'
     : `${tunStore.isEnabled ? 'TUN' : '用户态'} / ${xrayStore.routingMode}`
-  const lines = [
+  const header = [
     '### VXRay 诊断快照',
     `- Xray 版本: ${xrayStore.xrayVersion || '-'} | 状态: ${modeText} | 端口: HTTP ${runtimePorts.http || '-'} / SOCKS ${runtimePorts.socks || '-'}`,
-    `- 节点统计: 全部 ${nodeSummary.all} / 可用 ${nodeSummary.available} / 待测 ${nodeSummary.pending} / 超时 ${nodeSummary.timeout}`,
-    `- 最近日志 (${Math.min(logs.value.length, 30)} 条):`,
-    ...logs.value.slice(0, 30).map(l => `  - [${l.created_at}] [${l.level}] [${l.tag}] ${l.message}${l.detail ? ` ${l.detail}` : ''}`)
+    `- 节点统计: 全部 ${nodeSummary.all} / 可用 ${nodeSummary.available} / 待测 ${nodeSummary.pending} / 超时 ${nodeSummary.timeout}`
   ]
-  await copyText(lines.join('\n'), '已复制诊断快照', '复制诊断快照失败')
+  const body = logView.value === 'traffic'
+    ? [
+        `- 最近流量路由 (${Math.min(accessLogs.value.length, 30)} 条):`,
+        ...accessLogs.value.slice(0, 30).map(l => `  - [${l.created_at}] [${l.rejected ? 'REJECT' : l.outbound.toUpperCase()}] [${l.inbound || '-'}] ${l.target}`)
+      ]
+    : [
+        `- 最近日志 (${Math.min(logs.value.length, 30)} 条):`,
+        ...logs.value.slice(0, 30).map(l => `  - [${l.created_at}] [${l.level}] [${l.tag}] ${l.message}${l.detail ? ` ${l.detail}` : ''}`)
+      ]
+  await copyText([...header, ...body].join('\n'), '已复制诊断快照', '复制诊断快照失败')
 }
 
 function markOnline() {
@@ -332,6 +343,7 @@ function connectRuntimeEvents() {
       const data = JSON.parse((ev as MessageEvent).data) as XrayStatusResponse
       markOnline()
       xrayStore.applyRuntimeStatus(data)
+      syncRuntimeSpeedTest(data.speed_test)
     } catch {
       // ignore malformed SSE payload
     }
@@ -341,6 +353,15 @@ function connectRuntimeEvents() {
       const batch = JSON.parse((ev as MessageEvent).data) as Log[]
       markOnline()
       pushLogs(batch)
+    } catch {
+      // ignore malformed SSE payload
+    }
+  })
+  es.addEventListener('access', ev => {
+    try {
+      const entry = JSON.parse((ev as MessageEvent).data) as AccessLog
+      markOnline()
+      pushAccessLog(entry)
     } catch {
       // ignore malformed SSE payload
     }

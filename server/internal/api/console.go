@@ -38,7 +38,7 @@ func (h *ConsoleHandler) Get(c *gin.Context) {
 		proxy.SOCKSPort = ports.SOCKSPort
 	}
 
-	tunState := h.services.Tun.Status()
+	tunState := h.services.Xray.TunStatus()
 	runtime := dto.ConsoleRuntimeDTO{
 		Running:     h.services.Xray.Status(),
 		TunEnabled:  tunState == service.TunEnabled,

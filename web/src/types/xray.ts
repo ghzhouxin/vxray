@@ -1,4 +1,5 @@
 import type { Node } from './node'
+import type { OperationProgress } from './operation'
 import type { TunStatusState } from './tun'
 
 export type RoutingMode = 'rule' | 'global' | 'direct'
@@ -19,6 +20,7 @@ export interface XrayStatusResponse {
   xray_version?: string
   traffic?: TrafficStats
   current_node?: Node
+  speed_test?: OperationProgress
 }
 
 export interface SaveXrayConfigResponse {

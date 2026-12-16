@@ -1,5 +1,3 @@
-import type { OperationProgress } from './operation'
-
 // 命名约定：Node 等响应类型用 snake_case 匹配 Go JSON wire format；
 // NodeFilterBase 等前端内部类型用 camelCase，由 api/node.ts toNodeParams 在 API 边界翻译。
 
@@ -46,10 +44,4 @@ export type NodeLatencyStatus = 'pending' | 'available' | 'timeout'
 export interface NodeListResponse {
   items: Node[]
   next_cursor: string
-}
-
-export interface NodeSpeedTestStatus {
-  running: boolean
-  progress?: OperationProgress
-  error?: string
 }

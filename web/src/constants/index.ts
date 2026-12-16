@@ -3,9 +3,6 @@ export const NODE_PAGE_SIZE = 120
 export const REQUEST_TIMEOUT = 300000
 
 export const LOG_DEFAULT_PAGE_SIZE = 50
-
-export const SPEED_TEST_STATUS_POLL_INTERVAL = 1500
-export const NODE_REFRESH_INTERVAL = 2000
 export const MESSAGE_DURATION = 3000
 
 export const LATENCY_MEDIUM_THRESHOLD = 1000

@@ -8,7 +8,7 @@
       <div v-if="!collapsed" class="log-toolbar" @click.stop>
         <div class="view-pills">
           <button
-            v-for="item in viewOptions"
+            v-for="item in logViewOptions"
             :key="item.value"
             type="button"
             class="view-pill"
@@ -17,14 +17,35 @@
           >
             {{ item.label }}
           </button>
+          <span class="pill-divider" />
+          <button
+            type="button"
+            class="view-pill traffic-pill"
+            :class="{ active: view === 'traffic' }"
+            @click="emit('update:view', 'traffic')"
+          >
+            <i class="live-dot" />流量路由
+          </button>
         </div>
 
         <div class="log-actions">
+          <div v-if="view === 'traffic'" class="route-filter-group">
+            <button
+              v-for="rf in routeFilterOptions"
+              :key="rf.value"
+              type="button"
+              class="route-filter-btn"
+              :class="[rf.tone, { active: routeFilter === rf.value }]"
+              @click="emit('update:routeFilter', rf.value)"
+            >
+              {{ rf.label }}
+            </button>
+          </div>
           <div class="log-search-box">
             <input
               class="log-control log-keyword"
               :value="keyword"
-              placeholder="搜索正文 / 详情"
+              :placeholder="view === 'traffic' ? '搜索域名 / proxy / direct' : '搜索正文 / 详情'"
               @input="emit('update:keyword', ($event.target as HTMLInputElement).value)"
               @keydown.esc="emit('update:keyword', '')"
             />
@@ -46,7 +67,13 @@
           >
             <CopyDocument />
           </IconButton>
-          <IconButton class="log-clear" tooltip="清空日志" tone="danger" :size="ICON_BUTTON_SIZE_SM" @click="emit('clear')">
+          <IconButton
+            class="log-clear"
+            :tooltip="view === 'traffic' ? '清空流量路由记录' : '清空日志'"
+            tone="danger"
+            :size="ICON_BUTTON_SIZE_SM"
+            @click="emit('clear')"
+          >
             <Delete />
           </IconButton>
         </div>
@@ -60,48 +87,72 @@
         class="new-logs-pill"
         @click="jumpToLatest"
       >
-        ↑ {{ bufferedCount }} 条新日志 · 回到最新
+        ↑ {{ bufferedCount }} 条新{{ view === 'traffic' ? '流量记录' : '日志' }} · 回到最新
       </button>
 
       <div ref="logBodyRef" class="log-body" @scroll="handleScroll">
-        <div v-if="loading && !logs.length" class="log-state">加载中...</div>
-        <div v-else-if="!logs.length" class="log-state">暂无日志</div>
-        <template v-else>
-          <div
-            v-for="row in parsedLogs"
-            :key="row.log.id"
-            class="log-entry"
-            :class="[row.log.level || 'none', { clickable: row.hasDetail, expanded: expandedId === row.log.id }]"
-            @click="toggleExpand(row.log)"
-          >
-            <div class="log-line">
-              <span class="log-time" :title="formatDateTime(row.log.created_at)">{{ formatClock(row.log.created_at) }}</span>
-              <span v-if="row.log.count > 1" class="log-repeat">×{{ row.log.count }}</span>
-              <span class="log-level" :class="row.log.level || 'none'">{{ row.log.level || '-' }}</span>
-              <span class="log-tag">{{ row.log.tag }}</span>
-              <span class="log-message">
-                {{ row.log.message }}
-                <template v-if="expandedId !== row.log.id && row.kvChips.length">
-                  <span v-for="chip in row.kvChips" :key="chip.k" class="kv-chip">
-                    <i>{{ chip.k }}=</i>{{ chip.v }}
-                  </span>
-                </template>
-              </span>
-              <span v-if="row.hasDetail" class="detail-caret">{{ expandedId === row.log.id ? '▴' : '▾' }}</span>
-            </div>
-
-            <div v-if="row.hasDetail && expandedId === row.log.id" class="log-detail" @click.stop>
-              <div class="log-detail-bar">
-                <span>详情 JSON</span>
-                <button type="button" class="vx-mini-btn" @click="copyText(row.formattedDetail, '已复制日志详情')">复制</button>
+        <template v-if="view === 'traffic'">
+          <div v-if="loading && !accessLogs.length" class="log-state">加载中...</div>
+          <div v-else-if="!accessLogs.length" class="log-state">暂无实时流量记录（访问任意网站后自动出现）</div>
+          <template v-else>
+            <div
+              v-for="item in accessLogs"
+              :key="item.id"
+              class="log-entry clickable"
+              :class="outboundTone(item)"
+              title="点击复制目标地址"
+              @click="copyText(item.target, '已复制目标地址')"
+            >
+              <div class="log-line">
+                <span class="log-time" :title="formatDateTime(item.created_at)">{{ formatClock(item.created_at) }}</span>
+                <span class="route-badge" :class="outboundTone(item)">{{ outboundLabel(item) }}</span>
+                <span class="route-inbound">{{ item.inbound || '-' }}</span>
+                <span class="log-message">{{ item.target }}</span>
               </div>
-              <pre>{{ row.formattedDetail }}</pre>
             </div>
-          </div>
+          </template>
         </template>
 
-        <div v-if="hasMore" ref="loadMoreSentinel" class="log-load-sentinel"></div>
-        <div v-if="hasMore && loading" class="log-load-hint">加载历史中...</div>
+        <template v-else>
+          <div v-if="loading && !logs.length" class="log-state">加载中...</div>
+          <div v-else-if="!logs.length" class="log-state">暂无日志</div>
+          <template v-else>
+            <div
+              v-for="row in parsedLogs"
+              :key="row.log.id"
+              class="log-entry"
+              :class="[row.log.level || 'none', { clickable: row.hasDetail, expanded: expandedId === row.log.id }]"
+              @click="toggleExpand(row.log)"
+            >
+              <div class="log-line">
+                <span class="log-time" :title="formatDateTime(row.log.created_at)">{{ formatClock(row.log.created_at) }}</span>
+                <span v-if="row.log.count > 1" class="log-repeat">×{{ row.log.count }}</span>
+                <span class="log-level" :class="row.log.level || 'none'">{{ row.log.level || '-' }}</span>
+                <span class="log-tag">{{ row.log.tag }}</span>
+                <span class="log-message">
+                  {{ row.log.message }}
+                  <template v-if="expandedId !== row.log.id && row.kvChips.length">
+                    <span v-for="chip in row.kvChips" :key="chip.k" class="kv-chip">
+                      <i>{{ chip.k }}=</i>{{ chip.v }}
+                    </span>
+                  </template>
+                </span>
+                <span v-if="row.hasDetail" class="detail-caret">{{ expandedId === row.log.id ? '▴' : '▾' }}</span>
+              </div>
+
+              <div v-if="row.hasDetail && expandedId === row.log.id" class="log-detail" @click.stop>
+                <div class="log-detail-bar">
+                  <span>详情 JSON</span>
+                  <button type="button" class="vx-mini-btn" @click="copyText(row.formattedDetail, '已复制日志详情')">复制</button>
+                </div>
+                <pre>{{ row.formattedDetail }}</pre>
+              </div>
+            </div>
+          </template>
+
+          <div v-if="hasMore" ref="loadMoreSentinel" class="log-load-sentinel"></div>
+          <div v-if="hasMore && loading" class="log-load-hint">加载历史中...</div>
+        </template>
       </div>
     </div>
   </footer>
@@ -110,26 +161,35 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { CopyDocument, Delete } from '@element-plus/icons-vue'
-import type { Log, LogViewMode } from '@/types'
+import type { AccessLog, Log, LogViewMode, TrafficRouteFilter } from '@/types'
 import { ICON_BUTTON_SIZE_SM } from '@/constants'
 import { formatClock, formatDateTime, formatJsonString } from '@/utils/formatters'
 import { copyText } from '@/utils/clipboard'
 import IconButton from '@/components/IconButton.vue'
 
-const viewOptions: { value: LogViewMode; label: string }[] = [
+const logViewOptions: { value: Exclude<LogViewMode, 'traffic'>; label: string }[] = [
   { value: 'all', label: '全部' },
   { value: 'error', label: '仅错误' },
   { value: 'event', label: '系统事件' },
   { value: 'core', label: 'Xray / TUN 内核' }
 ]
 
+const routeFilterOptions: { value: TrafficRouteFilter; label: string; tone?: string }[] = [
+  { value: 'all', label: '全部' },
+  { value: 'proxy', label: 'PROXY', tone: 'info' },
+  { value: 'direct', label: 'DIRECT', tone: 'direct' },
+  { value: 'block', label: 'BLOCK', tone: 'error' }
+]
+
 const props = defineProps<{
   collapsed: boolean
   logs: Log[]
+  accessLogs: AccessLog[]
   bufferedCount: number
   loading: boolean
   hasMore: boolean
   view: LogViewMode
+  routeFilter: TrafficRouteFilter
   keyword: string
   expandedId: number | null
 }>()
@@ -137,6 +197,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:collapsed': [value: boolean]
   'update:view': [value: LogViewMode]
+  'update:routeFilter': [value: TrafficRouteFilter]
   'update:keyword': [value: string]
   'update:expandedId': [value: number | null]
   'update:inspectHistory': [value: boolean]
@@ -149,6 +210,18 @@ const emit = defineEmits<{
 const loadMoreSentinel = ref<HTMLElement>()
 const logBodyRef = ref<HTMLElement>()
 let observer: IntersectionObserver | null = null
+
+function outboundTone(item: AccessLog): string {
+  if (item.rejected || item.outbound === 'block') return 'error'
+  if (item.outbound === 'direct') return 'direct'
+  if (item.outbound === 'proxy') return 'info'
+  return 'none'
+}
+
+function outboundLabel(item: AccessLog): string {
+  if (item.rejected) return 'REJECT'
+  return (item.outbound || '-').toUpperCase()
+}
 
 function extractKVChips(detail: string): { k: string; v: string }[] {
   if (!detail) return []
@@ -274,9 +347,19 @@ onBeforeUnmount(() => observer?.disconnect())
   gap: 4px;
 }
 
+.pill-divider {
+  width: 1px;
+  height: 14px;
+  margin: 0 4px;
+  background: var(--border-soft);
+}
+
 .view-pill {
   height: 24px;
   padding: 0 9px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
   border: 1px solid transparent;
   border-radius: var(--radius-xs);
   background: transparent;
@@ -304,10 +387,72 @@ onBeforeUnmount(() => observer?.disconnect())
   color: var(--danger);
 }
 
+.live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+}
+
+.traffic-pill.active .live-dot {
+  background: var(--success);
+  box-shadow: 0 0 0 2px var(--success-light);
+}
+
 .log-actions {
   display: flex;
   align-items: center;
   gap: var(--spacing-xs);
+}
+
+.route-filter-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+}
+
+.route-filter-btn {
+  height: 20px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  transition: background .15s, color .15s;
+}
+
+.route-filter-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.route-filter-btn.active {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  font-weight: var(--weight-bold);
+}
+
+.route-filter-btn.info.active {
+  background: var(--primary-light);
+  color: var(--primary);
+}
+
+.route-filter-btn.direct.active {
+  background: var(--success-light);
+  color: var(--success);
+}
+
+.route-filter-btn.error.active {
+  background: var(--danger-light);
+  color: var(--danger);
 }
 
 .log-control {
@@ -327,7 +472,7 @@ onBeforeUnmount(() => observer?.disconnect())
 
 .log-search-box {
   position: relative;
-  width: 170px;
+  width: 186px;
 }
 
 .log-keyword {
@@ -408,6 +553,7 @@ onBeforeUnmount(() => observer?.disconnect())
 .log-entry.error { border-left-color: var(--danger); }
 .log-entry.warn { border-left-color: var(--warning); }
 .log-entry.info { border-left-color: var(--primary); }
+.log-entry.direct { border-left-color: var(--success); }
 .log-entry.clickable { cursor: pointer; }
 .log-entry:hover,
 .log-entry.expanded { background: var(--bg-hover); }
@@ -451,6 +597,42 @@ onBeforeUnmount(() => observer?.disconnect())
   width: var(--log-col-tag);
   flex-shrink: 0;
   color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.route-badge {
+  width: 54px;
+  flex-shrink: 0;
+  text-align: center;
+  padding: 0 5px;
+  border-radius: var(--radius-xs);
+  font-size: 11px;
+  font-weight: var(--weight-bold);
+  background: var(--surface);
+  color: var(--text-secondary);
+}
+
+.route-badge.info {
+  background: var(--primary-light);
+  color: var(--primary);
+}
+
+.route-badge.direct {
+  background: var(--success-light);
+  color: var(--success);
+}
+
+.route-badge.error {
+  background: var(--danger-light);
+  color: var(--danger);
+}
+
+.route-inbound {
+  width: 62px;
+  flex-shrink: 0;
+  color: var(--text-tertiary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

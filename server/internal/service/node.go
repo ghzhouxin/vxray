@@ -34,15 +34,6 @@ type NodeInfo struct {
 	UpdatedAt      time.Time       `json:"updated_at"`
 }
 
-// NodeSpeedTestStatus 是节点测速任务的当前状态。
-type NodeSpeedTestStatus struct {
-	Running    bool               `json:"running"`
-	Progress   *OperationProgress `json:"progress,omitempty"`
-	StartedAt  string             `json:"started_at,omitempty"`
-	FinishedAt string             `json:"finished_at,omitempty"`
-	Error      string             `json:"error,omitempty"`
-}
-
 // NodeSummary 按延迟状态统计节点数量。
 type NodeSummary struct {
 	All       int64 `json:"all"`
@@ -58,14 +49,13 @@ type ProtocolOption struct {
 }
 
 type NodeService struct {
-	repo        *repository.NodeRepository
-	speedTest   *speedtest.SpeedTest
-	xraySvc     *XrayService
-	cfg         *config.State
-	speedLog    *TaggedLogger
-	speedMu     sync.Mutex
-	speedBus    *ProgressBus
-	speedCancel context.CancelFunc
+	parentCtx context.Context
+	repo      *repository.NodeRepository
+	speedTest *speedtest.SpeedTest
+	xraySvc   *XrayService
+	cfg       *config.State
+	speedLog  *TaggedLogger
+	speedSlot TaskSlot
 }
 
 const progressChanBuffer = 100
@@ -83,8 +73,12 @@ type NodeSpeedTestSelection struct {
 
 var ErrNodeSpeedTestRunning = errors.New("node_speedtest_running")
 
-func NewNodeService(xraySvc *XrayService, repo *repository.NodeRepository, cfg *config.State, logger *LogService) *NodeService {
+func NewNodeService(parentCtx context.Context, xraySvc *XrayService, repo *repository.NodeRepository, cfg *config.State, logger *LogService) *NodeService {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
 	return &NodeService{
+		parentCtx: parentCtx,
 		repo:      repo,
 		speedTest: speedtest.New(cfg),
 		xraySvc:   xraySvc,
@@ -102,91 +96,38 @@ func (s *NodeService) List(filter model.NodeFilter) ([]*model.Node, string, erro
 	return s.repo.FindByFilter(filter)
 }
 
-func (s *NodeService) StartSpeedTestJob(selection NodeSpeedTestSelection) (*NodeSpeedTestStatus, error) {
-	s.speedMu.Lock()
-	if s.speedBus != nil && s.speedBus.IsRunning() {
-		status := s.speedTestStatus()
-		s.speedMu.Unlock()
-		return status, ErrNodeSpeedTestRunning
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	bus := NewProgressBus()
-	bus.Start()
-	bus.Publish(OperationProgress{
+func (s *NodeService) StartSpeedTestJob(selection NodeSpeedTestSelection) error {
+	ctx, cancel, bus, ok := s.speedSlot.TryStart(s.parentCtx, &OperationProgress{
 		Type:    progressTypeNode,
 		Status:  "running",
 		Stage:   "prepare",
 		Message: "准备节点测速",
-	}, false)
-	s.speedBus = bus
-	s.speedCancel = cancel
-	status := s.speedTestStatus()
-	s.speedMu.Unlock()
+	})
+	if !ok {
+		return ErrNodeSpeedTestRunning
+	}
 
 	go s.runSpeedTestJob(ctx, cancel, selection, bus)
-	return status, nil
+	return nil
 }
 
 // CancelSpeedTest 取消当前进行中的节点测速任务，返回是否确实有任务被取消。
 func (s *NodeService) CancelSpeedTest() bool {
-	s.speedMu.Lock()
-	cancel := s.speedCancel
-	running := s.speedBus != nil && s.speedBus.IsRunning()
-	s.speedMu.Unlock()
-	if running && cancel != nil {
-		cancel()
-		return true
-	}
-	return false
+	return s.speedSlot.Cancel()
 }
 
-func (s *NodeService) SpeedTestStatus() *NodeSpeedTestStatus {
-	s.speedMu.Lock()
-	defer s.speedMu.Unlock()
-	return s.speedTestStatus()
-}
-
-func (s *NodeService) speedTestStatus() *NodeSpeedTestStatus {
-	if s.speedBus == nil {
-		return &NodeSpeedTestStatus{Running: false}
-	}
-	status := &NodeSpeedTestStatus{
-		Running:   s.speedBus.IsRunning(),
-		Progress:  s.speedBus.Last(),
-		StartedAt: formatOptionalTime(s.speedBus.StartedAt()),
-	}
-	if finishedAt := s.speedBus.FinishedAt(); !finishedAt.IsZero() {
-		status.FinishedAt = finishedAt.Format(time.RFC3339)
-	}
-	if status.Running && status.Progress != nil && status.Progress.Error != "" {
-		status.Error = status.Progress.Error
-	}
-	return status
+func (s *NodeService) ActiveSpeedTestProgress() *OperationProgress {
+	return s.speedSlot.ActiveProgress()
 }
 
 func (s *NodeService) SubscribeSpeedTestProgress() (<-chan OperationProgress, func()) {
-	s.speedMu.Lock()
-	bus := s.speedBus
-	s.speedMu.Unlock()
-
-	if bus == nil {
-		ch := make(chan OperationProgress)
-		close(ch)
-		return ch, func() {}
-	}
-	return bus.Subscribe()
+	return s.speedSlot.Subscribe()
 }
 
 func (s *NodeService) runSpeedTestJob(ctx context.Context, cancel context.CancelFunc, selection NodeSpeedTestSelection, bus *ProgressBus) {
 	start := time.Now()
 	defer func() {
-		cancel()
-		s.speedMu.Lock()
-		if s.speedBus == bus {
-			s.speedCancel = nil
-		}
-		s.speedMu.Unlock()
+		s.speedSlot.Finish(bus, cancel)
 		if r := recover(); r != nil {
 			message := fmt.Sprintf("节点测速异常: %v", r)
 			s.speedLog.Error("节点测速异常", map[string]any{"error": message})
@@ -399,13 +340,6 @@ func (s *NodeService) createJobProgressWrapper(ctx context.Context, bus *Progres
 		}
 	}()
 	return wrappedChan
-}
-
-func formatOptionalTime(value time.Time) string {
-	if value.IsZero() {
-		return ""
-	}
-	return value.Format(time.RFC3339)
 }
 
 func ToNodeInfo(node *model.Node) *NodeInfo {

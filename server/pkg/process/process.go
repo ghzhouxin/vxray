@@ -24,7 +24,10 @@ type Options struct {
 
 // tailLines 保留最近若干行输出：启动失败时把 xray 的真实报错（如 EADDRINUSE）带回给调用方，
 // 否则只能得到一句 "exited during startup"，无从排查。
-const tailLines = 20
+const (
+	tailLines       = 20
+	maxLogFileBytes = 5 * 1024 * 1024 // 原始日志文件 5MB 上限，超限自动截断避免长期运行爆盘
+)
 
 type Process struct {
 	opts   Options
@@ -86,9 +89,13 @@ func (p *Process) drain(pr *os.File) {
 	defer pr.Close()
 
 	var logFile *os.File
+	var written int64
 	if p.opts.LogFile != "" {
 		if f, err := os.OpenFile(p.opts.LogFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644); err == nil {
 			logFile = f
+			if info, err := f.Stat(); err == nil {
+				written = info.Size()
+			}
 			defer f.Close()
 		}
 	}
@@ -99,7 +106,15 @@ func (p *Process) drain(pr *os.File) {
 		line := scanner.Text()
 		p.pushTail(line)
 		if logFile != nil {
-			_, _ = fmt.Fprintln(logFile, line)
+			if written >= maxLogFileBytes {
+				if err := logFile.Truncate(0); err == nil {
+					_, _ = logFile.Seek(0, 0)
+					written = 0
+				}
+			}
+			if n, err := fmt.Fprintln(logFile, line); err == nil {
+				written += int64(n)
+			}
 		}
 		if p.opts.OnLine != nil {
 			p.opts.OnLine(line)

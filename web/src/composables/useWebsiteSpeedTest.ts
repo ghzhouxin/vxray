@@ -25,19 +25,8 @@ export function useWebsiteSpeedTest(ctx: RefreshContext) {
     return `${batchCurrent.value}/${batchTotal.value}`
   })
 
-  async function ensureXrayRunning(): Promise<boolean> {
-    if (xrayStore.isRunning) return true
-    const started = await execute(() => xrayStore.startXray(), {
-      refreshAfterAction: refreshConsole,
-      errorMsg: '启动失败'
-    })
-    if (!started) msg.warning('xray 未运行，无法测速')
-    return started
-  }
-
   async function runWebsiteSpeedTest() {
     if (xrayStore.websiteSpeedTestLoading) { msg.warning('网站测速进行中'); return }
-    if (!await ensureXrayRunning()) return
     if (!xrayStore.currentNode) {
       const candidate = nodeStore.nodes.find(n => n.latency > 0)
       if (!candidate) { msg.warning(NO_AVAILABLE_NODE); return }

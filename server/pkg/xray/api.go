@@ -26,30 +26,39 @@ type TrafficStats struct {
 	Downlink int64
 }
 
-var (
-	apiConnMu   sync.Mutex
-	apiConnPort int
-	apiConn     *grpc.ClientConn
-)
+// APIClient 管理到本机 xray gRPC API 的复用连接，替代包级全局单例，支持随服务关闭释放。
+type APIClient struct {
+	port int
+	mu   sync.Mutex
+	conn *grpc.ClientConn
+}
 
-func getAPIConn(port int) (*grpc.ClientConn, error) {
-	apiConnMu.Lock()
-	defer apiConnMu.Unlock()
-	if apiConn != nil && apiConnPort == port {
-		return apiConn, nil
+func NewAPIClient(port int) *APIClient {
+	return &APIClient{port: port}
+}
+
+func (c *APIClient) dial() (*grpc.ClientConn, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.conn != nil {
+		return c.conn, nil
 	}
-	if apiConn != nil {
-		_ = apiConn.Close()
-		apiConn = nil
-	}
-	conn, err := grpc.NewClient(fmt.Sprintf("127.0.0.1:%d", port),
+	conn, err := grpc.NewClient(fmt.Sprintf("127.0.0.1:%d", c.port),
 		grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		return nil, fmt.Errorf("dial xray api: %w", err)
 	}
-	apiConn = conn
-	apiConnPort = port
+	c.conn = conn
 	return conn, nil
+}
+
+func (c *APIClient) Close() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.conn != nil {
+		_ = c.conn.Close()
+		c.conn = nil
+	}
 }
 
 // InjectAPIConfig 让 xray config 具备 gRPC API（HandlerService + StatsService）与动态 proxy 出站模型（幂等）：
@@ -143,9 +152,9 @@ func isProxyFallback(rule map[string]any) bool {
 }
 
 // ApplyProxy 经 HandlerService 热替换 proxy 出站：先移除旧 handler（不存在则忽略），再重新 Add。
-func ApplyProxy(port int, outbound types.Map) error {
-	if !pollUntil(3*time.Second, 100*time.Millisecond, func() bool { return portDialable(port) }) {
-		return fmt.Errorf("xray api not reachable on 127.0.0.1:%d", port)
+func (c *APIClient) ApplyProxy(outbound types.Map) error {
+	if !pollUntil(3*time.Second, 100*time.Millisecond, func() bool { return portDialable(c.port) }) {
+		return fmt.Errorf("xray api not reachable on 127.0.0.1:%d", c.port)
 	}
 
 	raw, err := json.Marshal(outbound)
@@ -162,7 +171,7 @@ func ApplyProxy(port int, outbound types.Map) error {
 		return fmt.Errorf("build outbound: %w", err)
 	}
 
-	conn, err := getAPIConn(port)
+	conn, err := c.dial()
 	if err != nil {
 		return err
 	}
@@ -178,8 +187,8 @@ func ApplyProxy(port int, outbound types.Map) error {
 }
 
 // QueryTraffic 经 StatsService 查询全部出站流量；reset=true 时查询并清零计数器用于计算实时速率。
-func QueryTraffic(port int, reset bool) (TrafficStats, error) {
-	conn, err := getAPIConn(port)
+func (c *APIClient) QueryTraffic(reset bool) (TrafficStats, error) {
+	conn, err := c.dial()
 	if err != nil {
 		return TrafficStats{}, err
 	}

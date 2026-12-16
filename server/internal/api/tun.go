@@ -15,21 +15,21 @@ func NewTunHandler(services *service.Container) *TunHandler {
 }
 
 func (h *TunHandler) Enable(c *gin.Context) {
-	if handleError(c, h.services.Tun.Enable()) {
+	if handleError(c, h.services.Xray.EnableTun()) {
 		return
 	}
 	response.SuccessMessage(c, "tun enabled")
 }
 
 func (h *TunHandler) Disable(c *gin.Context) {
-	if handleError(c, h.services.Tun.Disable()) {
+	if handleError(c, h.services.Xray.DisableTun()) {
 		return
 	}
 	response.SuccessMessage(c, "tun disabled")
 }
 
 func (h *TunHandler) Status(c *gin.Context) {
-	state := h.services.Tun.Status()
+	state := h.services.Xray.TunStatus()
 	response.Success(c, dto.TunStatusResponse{
 		Enabled: state == service.TunEnabled,
 		State:   state.String(),
@@ -37,5 +37,5 @@ func (h *TunHandler) Status(c *gin.Context) {
 }
 
 func (h *TunHandler) Preflight(c *gin.Context) {
-	response.Success(c, h.services.Tun.Preflight())
+	response.Success(c, h.services.Xray.TunPreflight())
 }

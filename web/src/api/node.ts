@@ -1,6 +1,6 @@
 import request from '@/utils/request'
 import { sseRequest } from '@/utils/sse'
-import type { NodeFilterBase, NodeListResponse, NodeListQuery, NodeSpeedTestStatus, OperationProgress } from '@/types'
+import type { NodeFilterBase, NodeListResponse, NodeListQuery, OperationProgress } from '@/types'
 
 const BASE = '/nodes'
 
@@ -20,7 +20,6 @@ const toSpeedTestPayload = (filter?: NodeFilterBase, ids?: number[]) => {
 
 export const nodeApi = {
   getNodes: (filter?: NodeListQuery) => request.get<NodeListResponse>(BASE, { params: toNodeParams(filter) }),
-  getSpeedTestStatus: () => request.get<NodeSpeedTestStatus>(`${BASE}/speedtest/status`),
   speedTest: (payload: { filter?: NodeFilterBase; ids?: number[] }, onProgress: (p: OperationProgress) => void) =>
     sseRequest<OperationProgress>(`${BASE}/speedtest`, toSpeedTestPayload(payload.filter, payload.ids), onProgress),
   cancelSpeedTest: () => request.post<{ cancelled: boolean }>(`${BASE}/speedtest/cancel`),

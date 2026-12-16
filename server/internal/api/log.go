@@ -57,3 +57,12 @@ func (h *LogHandler) Clear(c *gin.Context) {
 	}
 	response.Success(c, gin.H{"message": "logs cleared", "deleted_count": deletedCount})
 }
+
+func (h *LogHandler) ListAccess(c *gin.Context) {
+	response.Success(c, gin.H{"items": h.services.Log.ListAccess()})
+}
+
+func (h *LogHandler) ClearAccess(c *gin.Context) {
+	h.services.Log.ClearAccess()
+	response.Success(c, gin.H{"message": "access logs cleared"})
+}

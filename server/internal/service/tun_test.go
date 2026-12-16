@@ -1,20 +1,19 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
-	"sync/atomic"
 	"testing"
 
 	"v2ray-server/internal/config"
 	"v2ray-server/internal/database"
 	"v2ray-server/internal/repository"
-	"v2ray-server/pkg/types"
 	"v2ray-server/pkg/xray"
 )
 
-func newTestTunEnv(t *testing.T, userBinary string) (*TunService, *XrayService, func()) {
+func newTestXrayEnv(t *testing.T, userBinary string) (*XrayService, func()) {
 	t.Helper()
 	home := t.TempDir()
 	t.Setenv("VXRAY_HOME", home)
@@ -45,48 +44,40 @@ func newTestTunEnv(t *testing.T, userBinary string) (*TunService, *XrayService, 
 	userMgr := xray.NewManager(xray.Options{Binary: userBinary})
 	rootMgr := xray.NewManager(xray.Options{Binary: userBinary, AsRoot: true})
 
-	tunSvc := NewTunService(rootMgr, userMgr, nil, cfg, logSvc)
-	xraySvc := NewXrayService(repository.NewNodeRepository(db), cfg, logSvc, userMgr, tunSvc)
+	xraySvc := NewXrayService(context.Background(), repository.NewNodeRepository(db), cfg, logSvc, userMgr, rootMgr, nil)
 
 	cleanup := func() {
-		_ = userMgr.Stop()
+		_ = xraySvc.Close()
 		logSvc.Close()
 		_ = database.Close(db)
 	}
-	return tunSvc, xraySvc, cleanup
+	return xraySvc, cleanup
 }
 
-func TestFallbackToUserInvokesUserStartedCallback(t *testing.T) {
-	// 包一层脚本忽略 "run -c ..." 参数并长驻，充当测试用 user xray
+func TestFallbackToUserRestoresUserXray(t *testing.T) {
 	fakeBin := filepath.Join(t.TempDir(), "fake-xray")
 	if err := os.WriteFile(fakeBin, []byte("#!/bin/sh\nexec /bin/sleep 30\n"), 0755); err != nil {
 		t.Fatalf("write fake xray: %v", err)
 	}
-	tunSvc, _, cleanup := newTestTunEnv(t, fakeBin)
+	xraySvc, cleanup := newTestXrayEnv(t, fakeBin)
 	defer cleanup()
 
-	var called atomic.Int32
-	tunSvc.SetProxyOutboundProvider(func() types.Map {
-		called.Add(1)
-		return types.Map{"protocol": "blackhole"}
-	})
-
-	if err := tunSvc.fallbackToUser(); err != nil {
+	if err := xraySvc.fallbackToUser(); err != nil {
 		t.Fatalf("fallbackToUser failed: %v", err)
 	}
-	if called.Load() != 1 {
-		t.Fatalf("expected proxyOutbound called once, got %d", called.Load())
+	if !xraySvc.Status() {
+		t.Fatalf("expected user xray running after fallback")
 	}
-	if tunSvc.Status() != TunDisabled {
-		t.Fatalf("expected TunDisabled after fallback, got %s", tunSvc.Status())
+	if xraySvc.TunStatus() != TunDisabled {
+		t.Fatalf("expected TunDisabled after fallback, got %s", xraySvc.TunStatus())
 	}
 }
 
 func TestXrayServiceGuardsTunTransitioning(t *testing.T) {
-	tunSvc, xraySvc, cleanup := newTestTunEnv(t, "/bin/sleep")
+	xraySvc, cleanup := newTestXrayEnv(t, "/bin/sleep")
 	defer cleanup()
 
-	tunSvc.state.Store(int32(TunTransitioning))
+	xraySvc.tunState.Store(int32(TunTransitioning))
 	if err := xraySvc.Start(); !errors.Is(err, ErrTunBusy) {
 		t.Fatalf("expected ErrTunBusy during TunTransitioning Start, got %v", err)
 	}

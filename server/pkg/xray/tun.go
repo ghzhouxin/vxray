@@ -56,13 +56,15 @@ func PrepareRuntimeConfig(srcConfigPath, dstConfigPath string, opts RuntimeOptio
 
 	if opts.EnableTun {
 		cfg["inbounds"] = injectTunInboundList(cfg["inbounds"])
-		logCfg, _ := cfg["log"].(map[string]any)
-		if logCfg == nil {
-			logCfg = map[string]any{}
-		}
-		logCfg["loglevel"] = "warning"
-		cfg["log"] = logCfg
 	}
+	// 运行时统一设为 warning：静默每条连接 5 行冗长 [Info] 调试日志，
+	// 同时保留 Xray 原生 Access Log（accepted [inbound -> outbound]）供实时流量路由排障。
+	logCfg, _ := cfg["log"].(map[string]any)
+	if logCfg == nil {
+		logCfg = map[string]any{}
+	}
+	logCfg["loglevel"] = "warning"
+	cfg["log"] = logCfg
 
 	proxyOut := types.Map{"protocol": "blackhole", "tag": proxyTag}
 	if opts.InitialProxy != nil {

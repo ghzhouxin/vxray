@@ -19,7 +19,7 @@ func NewXrayHandler(services *service.Container) *XrayHandler {
 
 func (h *XrayHandler) buildRuntimeStatus() dto.XrayStatusResponse {
 	xraySvc := h.services.Xray
-	tunState := h.services.Tun.Status()
+	tunState := xraySvc.TunStatus()
 	return dto.XrayStatusResponse{
 		Running:      xraySvc.Status(),
 		TunEnabled:   tunState == service.TunEnabled,
@@ -29,6 +29,7 @@ func (h *XrayHandler) buildRuntimeStatus() dto.XrayStatusResponse {
 		XrayVersion:  xraySvc.Version(),
 		Traffic:      xraySvc.SampleTraffic(),
 		CurrentNode:  service.ToNodeInfo(xraySvc.GetActiveNode()),
+		SpeedTest:    h.services.Node.ActiveSpeedTestProgress(),
 	}
 }
 
@@ -59,6 +60,8 @@ func (h *XrayHandler) StreamEvents(c *gin.Context) {
 
 	logCh, unsubLogs := h.services.Log.Subscribe()
 	defer unsubLogs()
+	accessCh, unsubAccess := h.services.Log.SubscribeAccess()
+	defer unsubAccess()
 
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -76,6 +79,13 @@ func (h *XrayHandler) StreamEvents(c *gin.Context) {
 				return
 			}
 			if !sendEvent("logs", toLogDTOs(entries)) {
+				return
+			}
+		case entry, ok := <-accessCh:
+			if !ok {
+				return
+			}
+			if !sendEvent("access", entry) {
 				return
 			}
 		}
@@ -143,10 +153,6 @@ func (h *XrayHandler) SaveConfig(c *gin.Context) {
 }
 
 func (h *XrayHandler) SpeedTestWebsites(c *gin.Context) {
-	if !h.services.Xray.Status() {
-		response.BadRequest(c, "Xray 未运行")
-		return
-	}
 	if handleError(c, h.services.Xray.SpeedTestWebsites()) {
 		return
 	}

@@ -1,8 +1,8 @@
 package service
 
 import (
+	"context"
 	"sync"
-	"time"
 )
 
 // OperationProgress 是长任务向订阅者（SSE）推送的进度事件。
@@ -28,8 +28,6 @@ type ProgressBus struct {
 	last        *OperationProgress
 	running     bool
 	closed      bool
-	startedAt   time.Time
-	finishedAt  time.Time
 }
 
 func NewProgressBus() *ProgressBus {
@@ -77,7 +75,6 @@ func (b *ProgressBus) Publish(p OperationProgress, terminal bool) {
 	if terminal {
 		b.running = false
 		b.closed = true
-		b.finishedAt = time.Now()
 	}
 
 	for ch := range b.subscribers {
@@ -99,7 +96,6 @@ func (b *ProgressBus) Start() {
 	b.mu.Lock()
 	b.running = true
 	b.closed = false
-	b.startedAt = time.Now()
 	b.mu.Unlock()
 }
 
@@ -121,16 +117,80 @@ func (b *ProgressBus) Last() *OperationProgress {
 	return &copied
 }
 
-// StartedAt 返回任务开始时间。
-func (b *ProgressBus) StartedAt() time.Time {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.startedAt
+// TaskSlot 统一管理单实例可取消后台任务（节点测速 / 自动优选），
+// 级联父 context 保证服务关闭时所有进行中任务自动退出。
+type TaskSlot struct {
+	mu     sync.Mutex
+	bus    *ProgressBus
+	cancel context.CancelFunc
 }
 
-// FinishedAt 返回任务结束时间。
-func (b *ProgressBus) FinishedAt() time.Time {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.finishedAt
+// TryStart 尝试占用任务槽；若已有任务运行中返回 ok=false。
+func (s *TaskSlot) TryStart(parent context.Context, initial *OperationProgress) (context.Context, context.CancelFunc, *ProgressBus, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.bus != nil && s.bus.IsRunning() {
+		return nil, nil, nil, false
+	}
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithCancel(parent)
+	bus := NewProgressBus()
+	bus.Start()
+	if initial != nil {
+		bus.Publish(*initial, false)
+	}
+	s.bus = bus
+	s.cancel = cancel
+	return ctx, cancel, bus, true
+}
+
+func (s *TaskSlot) Finish(bus *ProgressBus, cancel context.CancelFunc) {
+	cancel()
+	s.mu.Lock()
+	if s.bus == bus {
+		s.cancel = nil
+	}
+	s.mu.Unlock()
+}
+
+func (s *TaskSlot) Cancel() bool {
+	s.mu.Lock()
+	cancel := s.cancel
+	running := s.bus != nil && s.bus.IsRunning()
+	s.mu.Unlock()
+	if running && cancel != nil {
+		cancel()
+		return true
+	}
+	return false
+}
+
+func (s *TaskSlot) IsRunning() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.bus != nil && s.bus.IsRunning()
+}
+
+func (s *TaskSlot) ActiveProgress() *OperationProgress {
+	s.mu.Lock()
+	bus := s.bus
+	s.mu.Unlock()
+	if bus == nil || !bus.IsRunning() {
+		return nil
+	}
+	return bus.Last()
+}
+
+func (s *TaskSlot) Subscribe() (<-chan OperationProgress, func()) {
+	s.mu.Lock()
+	bus := s.bus
+	s.mu.Unlock()
+	if bus == nil {
+		ch := make(chan OperationProgress)
+		close(ch)
+		return ch, func() {}
+	}
+	return bus.Subscribe()
 }

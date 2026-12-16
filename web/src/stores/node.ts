@@ -79,10 +79,6 @@ export const useNodeStore = defineStore('node', () => {
     await nodeApi.activateNode(id)
   }
 
-  async function fetchSpeedTestStatus() {
-    return nodeApi.getSpeedTestStatus()
-  }
-
   async function cancelSpeedTest() {
     return nodeApi.cancelSpeedTest()
   }
@@ -93,7 +89,7 @@ export const useNodeStore = defineStore('node', () => {
 
   return {
     nodes, protocols, loading, loadingMore, hasMore, filter, activeFilter,
-    fetchNodes, loadMoreNodes, speedTest, cancelSpeedTest, fetchSpeedTestStatus,
+    fetchNodes, loadMoreNodes, speedTest, cancelSpeedTest,
     deleteNode, deleteFailedNodes, activateNode,
     applyConsoleSnapshot
   }

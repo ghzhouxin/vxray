@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"v2ray-server/internal/config"
 	"v2ray-server/internal/constants"
 	"v2ray-server/internal/model"
 	"v2ray-server/internal/repository"
+	"v2ray-server/pkg/proxy"
 	"v2ray-server/pkg/speedtest"
 	"v2ray-server/pkg/types"
 	"v2ray-server/pkg/xray"
@@ -26,42 +28,71 @@ type TrafficSnapshot struct {
 	DownTotal int64 `json:"down_total"`
 }
 
+// XrayService 统一管理 user/root 两个 xray 进程实例、TUN 模式切换、gRPC 热更新、
+// 实时流量统计以及网站测速/自动优选。
 type XrayService struct {
-	manager       *xray.Manager
-	nodeRepo      *repository.NodeRepository
-	cfg           *config.State
-	logger        *TaggedLogger
-	speedTest     *speedtest.SpeedTest
-	tun           *TunService // nil = 不支持 TUN（测试环境）
-	version       string
-	crashMu       sync.Mutex
-	lastCrashAt   time.Time
-	websiteMu     sync.Mutex
-	websiteTest   bool
-	autoBus       *ProgressBus
-	autoCancel    context.CancelFunc
-	trafficMu     sync.Mutex
-	traffic       TrafficSnapshot
-	lastTrafficAt time.Time
+	parentCtx       context.Context
+	user            *xray.Manager
+	root            *xray.Manager
+	api             *xray.APIClient
+	proxy           *proxy.Manager
+	nodeRepo        *repository.NodeRepository
+	cfg             *config.State
+	logger          *TaggedLogger
+	tunLog          *TaggedLogger
+	speedTest       *speedtest.SpeedTest
+	version         string
+	tunState        atomic.Int32
+	proxyWasEnabled atomic.Bool
+	crashMu         sync.Mutex
+	lastCrashAt     time.Time
+	websiteSlot     TaskSlot
+	trafficMu       sync.Mutex
+	traffic         TrafficSnapshot
+	lastTrafficAt   time.Time
 }
 
-const crashRestartWindow = 60 * time.Second
+const (
+	crashRestartWindow = 60 * time.Second
+	userPortWait       = 5 * time.Second
+)
 
-func NewXrayService(nodeRepo *repository.NodeRepository, cfg *config.State, logSvc *LogService, manager *xray.Manager, tun *TunService) *XrayService {
+func NewXrayService(
+	parentCtx context.Context,
+	nodeRepo *repository.NodeRepository,
+	cfg *config.State,
+	logSvc *LogService,
+	userMgr *xray.Manager,
+	rootMgr *xray.Manager,
+	proxyMgr *proxy.Manager,
+) *XrayService {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	meta := cfg.SystemMeta().Xray
 	return &XrayService{
-		manager:   manager,
+		parentCtx: parentCtx,
+		user:      userMgr,
+		root:      rootMgr,
+		api:       xray.NewAPIClient(meta.APIPort),
+		proxy:     proxyMgr,
 		nodeRepo:  nodeRepo,
 		cfg:       cfg,
 		logger:    logSvc.NewTaggedLogger(constants.TagXray),
+		tunLog:    logSvc.NewTaggedLogger(constants.TagTun),
 		speedTest: speedtest.New(cfg),
-		tun:       tun,
-		version:   xray.XrayVersion(cfg.SystemMeta().Xray.Binary),
+		version:   xray.XrayVersion(meta.Binary),
 	}
 }
 
 func (s *XrayService) Version() string     { return s.version }
 func (s *XrayService) RoutingMode() string { return s.cfg.RoutingMode() }
 func (s *XrayService) apiPort() int        { return s.cfg.SystemMeta().Xray.APIPort }
+
+func (s *XrayService) Close() error {
+	s.api.Close()
+	return s.Stop()
+}
 
 // SampleTraffic 采集一次出站流量并计算实时速率；800ms 内重复调用直接返回缓存，避免多端并发把计数器清零。
 func (s *XrayService) SampleTraffic() TrafficSnapshot {
@@ -80,7 +111,7 @@ func (s *XrayService) SampleTraffic() TrafficSnapshot {
 		return s.traffic
 	}
 
-	delta, err := xray.QueryTraffic(s.apiPort(), true)
+	delta, err := s.api.QueryTraffic(true)
 	if err != nil {
 		s.traffic.UpSpeed = 0
 		s.traffic.DownSpeed = 0
@@ -118,14 +149,6 @@ func (s *XrayService) SetRoutingMode(mode string) error {
 	return s.Restart()
 }
 
-func (s *XrayService) tunEnabled() bool {
-	return s.tun != nil && s.tun.IsEnabled()
-}
-
-func (s *XrayService) tunTransitioning() bool {
-	return s.tun != nil && s.tun.IsTransitioning()
-}
-
 // ActiveOutbound 返回当前活动节点的出站配置；无活动节点时返回 blackhole 兜底。
 func (s *XrayService) ActiveOutbound() types.Map {
 	if node := s.GetActiveNode(); node != nil {
@@ -140,35 +163,49 @@ func (s *XrayService) applyOutbound(node *model.Node) error {
 	if node != nil {
 		outbound = xray.BuildOutbound(nodeToParsed(node))
 	}
-	return xray.ApplyProxy(s.apiPort(), outbound)
+	return s.api.ApplyProxy(outbound)
 }
 
-func (s *XrayService) prepareUserConfig() (string, error) {
+// prepareConfig 统一生成用户态或 TUN 态运行时配置（不修改用户原始 config.json）。
+func (s *XrayService) prepareConfig(enableTun bool) (string, error) {
 	paths := s.cfg.SystemMeta().Paths
-	if err := xray.PrepareRuntimeConfig(paths.XrayConfigPath, paths.RuntimeConfigPath, xray.RuntimeOptions{
+	dst := paths.RuntimeConfigPath
+	if enableTun {
+		dst = paths.TunConfigPath
+	}
+	err := xray.PrepareRuntimeConfig(paths.XrayConfigPath, dst, xray.RuntimeOptions{
+		EnableTun:    enableTun,
 		RoutingMode:  s.cfg.RoutingMode(),
 		InitialProxy: s.ActiveOutbound(),
-	}); err != nil {
-		return "", err
+	})
+	return dst, err
+}
+
+func (s *XrayService) waitPortsFree(configPath string, timeout time.Duration) {
+	if busy := xray.WaitPortsFree(configPath, timeout); len(busy) > 0 {
+		s.logger.Info("部分端口未及时释放，继续启动", map[string]any{"busy": fmt.Sprint(busy)})
 	}
-	return paths.RuntimeConfigPath, nil
+}
+
+func (s *XrayService) startProcess(mgr *xray.Manager, configPath string, wait time.Duration) error {
+	s.waitPortsFree(configPath, wait)
+	return mgr.Start(configPath)
 }
 
 func (s *XrayService) Start() error {
-	if s.tunTransitioning() {
+	if s.TunTransitioning() {
 		return ErrTunBusy
 	}
-	if s.tunEnabled() {
+	if s.TunEnabled() {
 		return nil
 	}
 	s.logger.Info("启动 Xray", nil)
-	configPath, err := s.prepareUserConfig()
+	configPath, err := s.prepareConfig(false)
 	if err != nil {
 		s.logger.Error("生成 Xray 运行配置失败", map[string]any{"error": err.Error()})
 		return err
 	}
-	xray.WaitPortsFree(configPath, 5*time.Second)
-	if err := s.manager.Start(configPath); err != nil {
+	if err := s.startProcess(s.user, configPath, userPortWait); err != nil {
 		s.logger.Error("启动 Xray 失败", map[string]any{"error": err.Error()})
 		return err
 	}
@@ -178,7 +215,7 @@ func (s *XrayService) Start() error {
 // handleCrash 由 user Manager 崩溃回调触发：
 // 60s 窗口内首次崩溃自动重启一次，再崩只记日志（防循环）；TUN 模式或过渡期间不介入。
 func (s *XrayService) handleCrash() {
-	if s.tunEnabled() || s.tunTransitioning() {
+	if s.TunEnabled() || s.TunTransitioning() {
 		s.logger.Error("用户态 xray 意外退出（TUN 模式或切换中，不自动重启）", nil)
 		return
 	}
@@ -198,11 +235,11 @@ func (s *XrayService) handleCrash() {
 }
 
 func (s *XrayService) Stop() error {
-	if s.tunEnabled() || s.tunTransitioning() {
-		s.tun.Shutdown() // 停 root 即可，无需先恢复 user 再停
+	if s.TunEnabled() || s.TunTransitioning() {
+		s.shutdownTun() // 停 root 即可，无需先恢复 user 再停
 	}
 	s.logger.Info("停止 Xray", nil)
-	if err := s.manager.Stop(); err != nil {
+	if err := s.user.Stop(); err != nil {
 		s.logger.Error("停止 Xray 失败", map[string]any{"error": err.Error()})
 		return err
 	}
@@ -210,24 +247,28 @@ func (s *XrayService) Stop() error {
 }
 
 func (s *XrayService) Restart() error {
-	if s.tunTransitioning() {
+	if s.TunTransitioning() {
 		return ErrTunBusy
 	}
-	if s.tunEnabled() {
+	if s.TunEnabled() {
 		s.logger.Info("重启 root xray", nil)
-		if err := s.tun.restartRoot(); err != nil {
+		if err := s.restartRoot(); err != nil {
 			s.logger.Error("重启 root xray 失败", map[string]any{"error": err.Error()})
 			return err
 		}
 		return nil
 	}
 	s.logger.Info("重启 Xray", nil)
-	configPath, err := s.prepareUserConfig()
+	configPath, err := s.prepareConfig(false)
 	if err != nil {
 		s.logger.Error("生成 Xray 运行配置失败", map[string]any{"error": err.Error()})
 		return err
 	}
-	if err := s.manager.Restart(configPath); err != nil {
+	if err := s.user.Stop(); err != nil {
+		s.logger.Error("停止 Xray 失败", map[string]any{"error": err.Error()})
+		return err
+	}
+	if err := s.startProcess(s.user, configPath, userPortWait); err != nil {
 		s.logger.Error("重启 Xray 失败", map[string]any{"error": err.Error()})
 		return err
 	}
@@ -235,7 +276,7 @@ func (s *XrayService) Restart() error {
 }
 
 func (s *XrayService) Status() bool {
-	return s.manager.Running() || s.tunEnabled()
+	return s.user.Running() || s.TunEnabled()
 }
 
 func (s *XrayService) GetConfig() (string, error) { return s.cfg.XrayConfigContent() }
@@ -315,77 +356,43 @@ func (s *XrayService) XrayPorts() (*config.XrayPorts, error) {
 
 var ErrWebsiteSpeedTestRunning = errors.New("website_speedtest_running")
 
-func (s *XrayService) isWebsiteTestingLocked() bool {
-	return s.websiteTest || (s.autoBus != nil && s.autoBus.IsRunning())
+func websiteTargetURLs(targets []config.SpeedTestTarget) []string {
+	urls := make([]string, len(targets))
+	for i, t := range targets {
+		urls[i] = t.URL
+	}
+	return urls
 }
 
-// SpeedTestWebsites 对全部网站测速目标经当前活动节点 socks 端口测速并持久化结果。
+// SpeedTestWebsites 经独立临时 xray 实例对全部目标网站测速（复用与自动优选相同的底层引擎，
+// 不依赖主 xray 运行、不占用 socks 端口、不受本地分流规则干扰）。
 func (s *XrayService) SpeedTestWebsites() error {
-	s.websiteMu.Lock()
-	if s.isWebsiteTestingLocked() {
-		s.websiteMu.Unlock()
+	ctx, cancel, bus, ok := s.websiteSlot.TryStart(s.parentCtx, nil)
+	if !ok {
 		return ErrWebsiteSpeedTestRunning
 	}
-	s.websiteTest = true
-	s.websiteMu.Unlock()
 	defer func() {
-		s.websiteMu.Lock()
-		s.websiteTest = false
-		s.websiteMu.Unlock()
+		bus.Publish(OperationProgress{}, true)
+		s.websiteSlot.Finish(bus, cancel)
 	}()
 
-	ports, err := s.cfg.XrayPorts()
-	if err != nil {
-		return fmt.Errorf("read xray ports: %w", err)
+	targets := s.cfg.UserSettings().SpeedTest.WebsiteTargets
+	if len(targets) == 0 {
+		return nil
 	}
-	if ports.SOCKSPort == 0 {
-		return errors.New("no socks port available")
-	}
-	socksPort := ports.SOCKSPort
 
-	settings := s.cfg.UserSettings()
-	targets := settings.SpeedTest.WebsiteTargets
-	results := make([]config.SpeedTestTarget, len(targets))
 	start := time.Now()
-	now := start.Unix()
+	rawResults := s.speedTest.TestTargetsViaOutbound(ctx, s.ActiveOutbound(), websiteTargetURLs(targets))
+	persisted, passed, _ := evaluateWebsiteTargets(targets, rawResults, start.Unix())
 
-	// 网站测速固定小并发：所有 target 经同一活动节点出站，高并发会互相争抢带宽污染延迟值
-	sem := make(chan struct{}, min(len(targets), 4))
-	var wg sync.WaitGroup
-	for i, target := range targets {
-		sem <- struct{}{}
-		wg.Add(1)
-		go func(idx int, t config.SpeedTestTarget) {
-			defer func() {
-				<-sem
-				wg.Done()
-			}()
-			result := s.speedTest.TestTargetViaProxy(socksPort, t.URL)
-			results[idx] = config.SpeedTestTarget{
-				Name: t.Name, URL: t.URL, Icon: t.Icon, Pinned: t.Pinned,
-				Latency: result.Latency, Error: result.Error,
-				TestedAt: now,
-			}
-		}(i, target)
-	}
-	wg.Wait()
-
-	if err := s.cfg.UpdateWebsiteTargets(results); err != nil {
+	if err := s.cfg.UpdateWebsiteTargets(persisted); err != nil {
 		s.logger.Error("保存网站测速结果到 DB 失败", map[string]any{"error": err.Error()})
 		return fmt.Errorf("persist website speedtest results: %w", err)
 	}
 
-	success, failed := 0, 0
-	for _, r := range results {
-		if r.Error == "" {
-			success++
-		} else {
-			failed++
-		}
-	}
 	s.logger.Info("网站测速完成", map[string]any{
-		"node_id": s.cfg.ActiveNodeID(), "total": len(results),
-		"success": success, "failed": failed,
+		"node_id": s.cfg.ActiveNodeID(), "total": len(persisted),
+		"success": passed, "failed": len(persisted) - passed,
 		"duration_ms": time.Since(start).Milliseconds(),
 	})
 	return nil
@@ -396,43 +403,21 @@ const progressTypeWebsiteAuto = "website_auto_speedtest"
 // StartAutoWebsiteSpeedTest 在后台按延迟升序遍历全量可用节点，用独立临时 xray 实例测目标网站
 // （不打断当前活动节点），找到首个达标节点后落库测速结果并切换活动节点。
 func (s *XrayService) StartAutoWebsiteSpeedTest() (*ProgressBus, error) {
-	s.websiteMu.Lock()
-	if s.isWebsiteTestingLocked() {
-		s.websiteMu.Unlock()
+	ctx, cancel, bus, ok := s.websiteSlot.TryStart(s.parentCtx, nil)
+	if !ok {
 		return nil, ErrWebsiteSpeedTestRunning
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	bus := NewProgressBus()
-	bus.Start()
-	s.autoBus = bus
-	s.autoCancel = cancel
-	s.websiteMu.Unlock()
 
 	go s.runAutoWebsiteSpeedTest(ctx, cancel, bus)
 	return bus, nil
 }
 
 func (s *XrayService) CancelAutoWebsiteSpeedTest() bool {
-	s.websiteMu.Lock()
-	cancel := s.autoCancel
-	running := s.autoBus != nil && s.autoBus.IsRunning()
-	s.websiteMu.Unlock()
-	if running && cancel != nil {
-		cancel()
-		return true
-	}
-	return false
+	return s.websiteSlot.Cancel()
 }
 
 func (s *XrayService) runAutoWebsiteSpeedTest(ctx context.Context, cancel context.CancelFunc, bus *ProgressBus) {
-	defer func() {
-		cancel()
-		s.websiteMu.Lock()
-		if s.autoBus == bus {
-			s.autoCancel = nil
-		}
-		s.websiteMu.Unlock()
-	}()
+	defer s.websiteSlot.Finish(bus, cancel)
 
 	publish := func(p OperationProgress, terminal bool) {
 		p.Type = progressTypeWebsiteAuto
@@ -454,10 +439,7 @@ func (s *XrayService) runAutoWebsiteSpeedTest(ctx context.Context, cancel contex
 		publish(OperationProgress{Status: "empty", Message: "未配置测速网站"}, true)
 		return
 	}
-	urls := make([]string, len(targets))
-	for i, t := range targets {
-		urls[i] = t.URL
-	}
+	urls := websiteTargetURLs(targets)
 	threshold := max(1, len(targets)*3/4)
 	total := len(candidates)
 

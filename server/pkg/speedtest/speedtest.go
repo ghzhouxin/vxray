@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -79,14 +78,7 @@ func (st *SpeedTest) TestOutbound(ctx context.Context, outbound types.Map, nodeI
 			return -1, err
 		}
 		defer closeInstance(instance)
-		return st.measureDelay(ctx, instance)
-	})
-}
-
-// TestTargetViaProxy 经由运行中 xray 的 socks 端口测单目标延迟（网站测速用）。
-func (st *SpeedTest) TestTargetViaProxy(socksPort int, targetURL string) *Result {
-	return safeMeasure(0, func() (int64, error) {
-		return st.measureDelayViaProxy(context.Background(), socksPort, targetURL)
+		return st.measureTargetViaInstance(ctx, instance, st.getTargetURL())
 	})
 }
 
@@ -276,7 +268,7 @@ func (st *SpeedTest) getTargetURL() string {
 
 func (st *SpeedTest) createInstance(outbound types.Map) (*core.Instance, error) {
 	cfg := map[string]any{
-		"log": map[string]any{"loglevel": "warning"},
+		"log": map[string]any{"loglevel": "none"},
 		"outbounds": []any{
 			outbound,
 			map[string]any{"protocol": "freedom", "tag": "direct"},
@@ -341,25 +333,6 @@ func (st *SpeedTest) measureTargetViaInstance(ctx context.Context, instance *cor
 			return core.Dial(dialCtx, instance, dest)
 		},
 	}
-	defer tr.CloseIdleConnections()
-	if targetURL == "" {
-		targetURL = st.getTargetURL()
-	}
-	return st.measureWithClient(ctx, tr, st.cfg.Timeout(), targetURL)
-}
-
-// measureDelay 通过临时 xray 实例测速。
-// core.Dial 走完整代理链路（本地→节点→目标），单次尝试共享 timeout 预算。
-func (st *SpeedTest) measureDelay(ctx context.Context, instance *core.Instance) (int64, error) {
-	return st.measureTargetViaInstance(ctx, instance, st.getTargetURL())
-}
-
-// measureDelayViaProxy 通过主 xray 的 socks 端口测速（网站测速用）。
-func (st *SpeedTest) measureDelayViaProxy(ctx context.Context, socksPort int, targetURL string) (int64, error) {
-	tr := &http.Transport{Proxy: http.ProxyURL(&url.URL{
-		Scheme: "socks5",
-		Host:   net.JoinHostPort("127.0.0.1", strconv.Itoa(socksPort)),
-	})}
 	defer tr.CloseIdleConnections()
 	if targetURL == "" {
 		targetURL = st.getTargetURL()
