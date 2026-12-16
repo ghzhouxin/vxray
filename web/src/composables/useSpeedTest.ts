@@ -81,6 +81,7 @@ export function useSpeedTest(ctx: RefreshContext) {
     try {
       const lastProgress = await nodeStore.speedTest(payload, progress => operationStore.applyProgress(progress))
       if (lastProgress?.status === 'empty') { msg.warning(lastProgress.message || '当前筛选无可测速节点'); return }
+      if (lastProgress?.status === 'cancelled') { await refreshConsoleAndNodes(); msg.warning('节点测速已取消'); return }
       if (lastProgress?.status === 'failed') throw new Error(lastProgress.error || lastProgress.message || '测速失败')
       await refreshConsoleAndNodes()
       if (successMessage) msg.success(successMessage)
@@ -131,6 +132,14 @@ export function useSpeedTest(ctx: RefreshContext) {
     )
   }
 
+  async function cancelSpeedTest() {
+    try {
+      await nodeStore.cancelSpeedTest()
+    } catch (e) {
+      handleError(e, '取消测速失败')
+    }
+  }
+
   function cleanup() {
     stopStatusPolling()
     stopNodeRefresh()
@@ -140,7 +149,7 @@ export function useSpeedTest(ctx: RefreshContext) {
   return {
     speedTestTaskStatus,
     autoSpeedTestPending,
-    handleRetestTimeout, handleSpeedTestAvailable, handleNodeSpeedTest,
+    handleRetestTimeout, handleSpeedTestAvailable, handleNodeSpeedTest, cancelSpeedTest,
     triggerAutoSpeedTest,
     restoreSpeedTestStatus,
     cleanup

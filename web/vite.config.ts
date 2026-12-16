@@ -9,6 +9,18 @@ export default defineConfig({
       '@': resolve(import.meta.dirname, 'src')
     }
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'codemirror', test: /node_modules\/(@codemirror|@lezer|style-mod|crelt)/ },
+            { name: 'element-plus', test: /node_modules\/element-plus/ }
+          ]
+        }
+      }
+    }
+  },
   server: {
     port: 11889,
     strictPort: true,

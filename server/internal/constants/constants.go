@@ -58,8 +58,4 @@ const (
 	LevelError = "error"
 )
 
-var LogLevels = []string{LevelDebug, LevelInfo, LevelWarn, LevelError}
-
-var LogTags = []string{TagApp, TagSpeedtest, TagSubscription, TagXray, TagGeo, TagTun}
-
 var NodeProtocols = []string{"vless", "vmess", "trojan", "shadowsocks"}

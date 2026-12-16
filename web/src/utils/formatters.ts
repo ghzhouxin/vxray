@@ -2,11 +2,15 @@ import { LATENCY_MEDIUM_THRESHOLD } from '@/constants'
 import type { Transport } from '@/types'
 
 export function formatFileSize(bytes: number): string {
-  if (bytes === 0) return '0 B'
+  if (!bytes || bytes <= 0) return '0 B'
   const k = 1024
-  const sizes = ['B', 'KB', 'MB', 'GB']
-  const i = Math.floor(Math.log(bytes) / Math.log(k))
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i]
+  const sizes = ['B', 'KB', 'MB', 'GB', 'TB']
+  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1)
+  return parseFloat((bytes / Math.pow(k, i)).toFixed(i >= 2 ? 1 : 0)) + ' ' + sizes[i]
+}
+
+export function formatSpeed(bytesPerSec: number): string {
+  return `${formatFileSize(bytesPerSec)}/s`
 }
 
 function formatWithOptions(time?: string, options?: Intl.DateTimeFormatOptions): string {

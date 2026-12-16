@@ -1,13 +1,9 @@
 package api
 
 import (
-	"encoding/json"
 	"errors"
-	"fmt"
-	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"v2ray-server/internal/constants"
 	"v2ray-server/internal/dto"
 	"v2ray-server/internal/model"
 	"v2ray-server/internal/service"
@@ -98,36 +94,15 @@ func (h *NodeHandler) SpeedTestStatus(c *gin.Context) {
 	response.Success(c, h.services.Node.SpeedTestStatus())
 }
 
-func (h *NodeHandler) streamSpeedTest(c *gin.Context) {
-	c.Writer.Header().Set("Content-Type", "text/event-stream")
-	c.Writer.Header().Set("Cache-Control", "no-cache")
-	c.Writer.Header().Set("Connection", "keep-alive")
-	c.Writer.WriteHeader(http.StatusOK)
-	c.Writer.Flush()
+func (h *NodeHandler) CancelSpeedTest(c *gin.Context) {
+	cancelled := h.services.Node.CancelSpeedTest()
+	response.Success(c, gin.H{"cancelled": cancelled})
+}
 
-	ctx := c.Request.Context()
+func (h *NodeHandler) streamSpeedTest(c *gin.Context) {
 	progressChan, unsubscribe := h.services.Node.SubscribeSpeedTestProgress()
 	defer unsubscribe()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case progress, ok := <-progressChan:
-			if !ok {
-				return
-			}
-			data, err := json.Marshal(progress)
-			if err != nil {
-				_ = h.services.Log.Error(constants.TagSpeedtest, "SSE 序列化失败", map[string]any{"error": err.Error()})
-				continue
-			}
-			if _, err := fmt.Fprintf(c.Writer, "data: %s\n\n", data); err != nil {
-				return
-			}
-			c.Writer.Flush()
-		}
-	}
+	streamProgressSSE(c, progressChan)
 }
 
 func buildNodeActionFilter(req dto.NodeActionFilterRequest) model.NodeFilter {

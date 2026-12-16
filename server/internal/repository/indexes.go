@@ -23,13 +23,15 @@ func PrepareNodeIndexes(db *gorm.DB) error {
 }
 
 func PrepareLogIndexes(db *gorm.DB) error {
-	indexes := []string{
-		`CREATE INDEX IF NOT EXISTS idx_logs_updated_id ON logs(updated_at DESC, id DESC)`,
-		`CREATE INDEX IF NOT EXISTS idx_logs_tag_level_updated ON logs(tag, level, updated_at DESC)`,
+	stmts := []string{
+		`DROP INDEX IF EXISTS idx_logs_updated_id`,
+		`DROP INDEX IF EXISTS idx_logs_tag_level_updated`,
+		`CREATE INDEX IF NOT EXISTS idx_logs_level_id ON logs(level, id DESC)`,
+		`CREATE INDEX IF NOT EXISTS idx_logs_tag_id ON logs(tag, id DESC)`,
 	}
-	for _, stmt := range indexes {
+	for _, stmt := range stmts {
 		if err := db.Exec(stmt).Error; err != nil {
-			return fmt.Errorf("create log index failed: %s: %w", stmt, err)
+			return fmt.Errorf("prepare log index failed: %s: %w", stmt, err)
 		}
 	}
 	return nil

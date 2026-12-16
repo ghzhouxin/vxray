@@ -7,11 +7,11 @@ import (
 type Log struct {
 	ID        uint      `json:"id" gorm:"primaryKey"`
 	Level     string    `json:"level" gorm:"column:level;index"`
-	Message   string    `json:"message"`
 	Tag       string    `json:"tag" gorm:"column:tag;index"`
+	Message   string    `json:"message"`
 	Detail    string    `json:"detail"`
+	Count     int       `json:"count" gorm:"not null;default:1"`
 	CreatedAt time.Time `json:"created_at" gorm:"index"`
-	UpdatedAt time.Time `json:"updated_at" gorm:"index"`
 }
 
 func (Log) TableName() string {
@@ -19,11 +19,9 @@ func (Log) TableName() string {
 }
 
 type LogFilter struct {
-	Level     string
-	Tag       string
-	StartTime *time.Time
-	EndTime   *time.Time
-	Keyword   string
-	Limit     int
-	Cursor    string
+	Level    string
+	Tags     []string
+	Keyword  string
+	Limit    int
+	BeforeID uint
 }

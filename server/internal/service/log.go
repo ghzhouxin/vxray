@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"v2ray-server/internal/constants"
@@ -13,16 +15,201 @@ import (
 	"gorm.io/gorm"
 )
 
+const (
+	logQueueSize      = 512
+	logBatchMax       = 64
+	logFlushInterval  = 200 * time.Millisecond
+	logRetention      = 7 * 24 * time.Hour
+	logPruneInterval  = 6 * time.Hour
+	logCloseDrainWait = 2 * time.Second
+)
+
+type clearReq struct {
+	reply chan clearRes
+}
+
+type clearRes struct {
+	deleted int64
+	err     error
+}
+
+// LogService 统一承接全站业务事件与内核日志：
+// 单一异步队列 → 200ms 批量折叠去重 → SQLite 持久化 → 实时推送给 SSE 订阅者。
 type LogService struct {
 	repo         *repository.LogRepository
-	logFilePaths []string // vxray 托管的日志文件，Clear 时一并清空
+	logFilePaths []string
+
+	queue     chan model.Log
+	clearCh   chan clearReq
+	stopCh    chan struct{}
+	doneCh    chan struct{}
+	closed    atomic.Bool
+	closeOnce sync.Once
+
+	subMu sync.Mutex
+	subs  map[chan []model.Log]struct{}
 }
 
 func NewLogService(db *gorm.DB, logFilePaths ...string) *LogService {
-	return &LogService{repo: repository.NewLogRepository(db), logFilePaths: logFilePaths}
+	s := &LogService{
+		repo:         repository.NewLogRepository(db),
+		logFilePaths: logFilePaths,
+		queue:        make(chan model.Log, logQueueSize),
+		clearCh:      make(chan clearReq),
+		stopCh:       make(chan struct{}),
+		doneCh:       make(chan struct{}),
+		subs:         make(map[chan []model.Log]struct{}),
+	}
+	go s.worker()
+	return s
 }
 
-// marshalDetail 序列化 detail 为 JSON 字符串；nil 返回空串。
+func (s *LogService) worker() {
+	defer func() {
+		s.closeSubscribers()
+		close(s.doneCh)
+	}()
+	s.pruneExpired()
+
+	flushTicker := time.NewTicker(logFlushInterval)
+	defer flushTicker.Stop()
+	pruneTicker := time.NewTicker(logPruneInterval)
+	defer pruneTicker.Stop()
+
+	batch := make([]model.Log, 0, logBatchMax)
+	flush := func() {
+		if len(batch) == 0 {
+			return
+		}
+		collapsed := collapseBatch(batch)
+		if err := s.repo.CreateBatch(collapsed); err == nil {
+			s.broadcast(collapsed)
+		}
+		batch = batch[:0]
+	}
+	appendEntry := func(entry model.Log) {
+		batch = append(batch, entry)
+		if len(batch) >= logBatchMax {
+			flush()
+		}
+	}
+
+	for {
+		select {
+		case entry := <-s.queue:
+			appendEntry(entry)
+		case <-flushTicker.C:
+			flush()
+		case <-pruneTicker.C:
+			flush()
+			s.pruneExpired()
+		case req := <-s.clearCh:
+			// 串行排空未落库队列与本地批次，避免清空后旧 batch 回写
+			batch = batch[:0]
+			s.drainQueue()
+			deleted, err := s.clearAll()
+			req.reply <- clearRes{deleted: deleted, err: err}
+		case <-s.stopCh:
+			for {
+				select {
+				case entry := <-s.queue:
+					appendEntry(entry)
+				default:
+					flush()
+					return
+				}
+			}
+		}
+	}
+}
+
+func (s *LogService) drainQueue() {
+	for {
+		select {
+		case <-s.queue:
+		default:
+			return
+		}
+	}
+}
+
+// collapseBatch 在同一落库窗口内合并完全相同的 (tag, level, message, detail)，
+// 用 Count 记录重复次数，防止高频日志刷屏。
+func collapseBatch(entries []model.Log) []model.Log {
+	type key struct{ tag, level, msg, detail string }
+	index := make(map[key]int, len(entries))
+	out := make([]model.Log, 0, len(entries))
+
+	for _, e := range entries {
+		k := key{e.Tag, e.Level, e.Message, e.Detail}
+		if idx, ok := index[k]; ok {
+			out[idx].Count++
+			continue
+		}
+		e.Count = 1
+		index[k] = len(out)
+		out = append(out, e)
+	}
+	return out
+}
+
+func (s *LogService) Subscribe() (<-chan []model.Log, func()) {
+	ch := make(chan []model.Log, 16)
+	s.subMu.Lock()
+	if s.closed.Load() {
+		close(ch)
+		s.subMu.Unlock()
+		return ch, func() {}
+	}
+	s.subs[ch] = struct{}{}
+	s.subMu.Unlock()
+
+	return ch, func() {
+		s.subMu.Lock()
+		delete(s.subs, ch)
+		s.subMu.Unlock()
+	}
+}
+
+func (s *LogService) broadcast(entries []model.Log) {
+	s.subMu.Lock()
+	defer s.subMu.Unlock()
+	if len(s.subs) == 0 {
+		return
+	}
+	payload := append([]model.Log(nil), entries...)
+	for ch := range s.subs {
+		select {
+		case ch <- payload:
+		default:
+		}
+	}
+}
+
+func (s *LogService) closeSubscribers() {
+	s.subMu.Lock()
+	defer s.subMu.Unlock()
+	for ch := range s.subs {
+		close(ch)
+	}
+	clear(s.subs)
+}
+
+func (s *LogService) pruneExpired() {
+	_, _ = s.repo.DeleteBefore(time.Now().Add(-logRetention))
+}
+
+func (s *LogService) Close() {
+	s.closeOnce.Do(func() {
+		s.closed.Store(true)
+		close(s.stopCh)
+	})
+	select {
+	case <-s.doneCh:
+	case <-time.After(logCloseDrainWait):
+	}
+}
+
 func marshalDetail(detail any) string {
 	if detail == nil {
 		return ""
@@ -34,34 +221,32 @@ func marshalDetail(detail any) string {
 	return string(data)
 }
 
-// create 写入一条日志。level 为 debug/info/warn/error。
-func (s *LogService) create(tag, level, message string, detail any) error {
-	now := time.Now()
+// Emit 统一非阻塞入队日志，避免调用方和子进程管道被单连接 SQLite 阻塞。
+func (s *LogService) Emit(tag, level, message string, detail any) {
+	if s.closed.Load() {
+		return
+	}
 	entry := model.Log{
 		Level:     level,
 		Tag:       tag,
 		Message:   message,
 		Detail:    marshalDetail(detail),
-		CreatedAt: now,
-		UpdatedAt: now,
+		Count:     1,
+		CreatedAt: time.Now(),
 	}
-	return s.repo.Create(&entry)
+	select {
+	case s.queue <- entry:
+	default:
+	}
 }
 
-// LogLevel 写入指定级别的日志。xray 进程日志回调走这里。
-func (s *LogService) LogLevel(tag, level, message string, detail any) error {
-	return s.create(tag, level, message, detail)
+func (s *LogService) Info(tag, message string, detail any) {
+	s.Emit(tag, constants.LevelInfo, message, detail)
 }
 
-func (s *LogService) Info(tag, message string, detail any) error {
-	return s.LogLevel(tag, constants.LevelInfo, message, detail)
+func (s *LogService) Error(tag, message string, detail any) {
+	s.Emit(tag, constants.LevelError, message, detail)
 }
-
-func (s *LogService) Error(tag, message string, detail any) error {
-	return s.LogLevel(tag, constants.LevelError, message, detail)
-}
-
-// --- Tagged logger ---
 
 type TaggedLogger struct {
 	logSvc *LogService
@@ -73,32 +258,35 @@ func (s *LogService) NewTaggedLogger(tag string) *TaggedLogger {
 }
 
 func (l *TaggedLogger) Info(message string, detail any) {
-	_ = l.logSvc.Info(l.tag, message, detail)
+	l.logSvc.Info(l.tag, message, detail)
 }
 
 func (l *TaggedLogger) Error(message string, detail any) {
-	_ = l.logSvc.Error(l.tag, message, detail)
+	l.logSvc.Error(l.tag, message, detail)
 }
 
-// --- Read ---
-
-func (s *LogService) List(filter model.LogFilter) ([]model.Log, string, error) {
+func (s *LogService) List(filter model.LogFilter) ([]model.Log, uint, error) {
 	return s.repo.FindByFilter(filter)
 }
 
-// TruncateFiles 清空托管的日志文件（每次启动执行：文件日志只保留当次运行，
-// 跨会话的日志查询走 DB 的 7 天保留）。文件以追加模式写入，truncate 不会产生稀疏空洞。
 func (s *LogService) TruncateFiles() {
 	for _, path := range s.logFilePaths {
 		_ = os.Truncate(path, 0)
 	}
 }
 
-// Clear 全盘清理：删除 DB 日志并清空托管的日志文件。
-func (s *LogService) Clear() (int64, error) {
+func (s *LogService) clearAll() (int64, error) {
 	s.TruncateFiles()
 	return s.repo.DeleteAll()
 }
 
-func (s *LogService) GetTags() []string   { return constants.LogTags }
-func (s *LogService) GetLevels() []string { return constants.LogLevels }
+func (s *LogService) Clear() (int64, error) {
+	reply := make(chan clearRes, 1)
+	select {
+	case s.clearCh <- clearReq{reply: reply}:
+		res := <-reply
+		return res.deleted, res.err
+	case <-s.stopCh:
+		return s.clearAll()
+	}
+}

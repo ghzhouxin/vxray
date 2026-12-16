@@ -23,6 +23,7 @@ export const nodeApi = {
   getSpeedTestStatus: () => request.get<NodeSpeedTestStatus>(`${BASE}/speedtest/status`),
   speedTest: (payload: { filter?: NodeFilterBase; ids?: number[] }, onProgress: (p: OperationProgress) => void) =>
     sseRequest<OperationProgress>(`${BASE}/speedtest`, toSpeedTestPayload(payload.filter, payload.ids), onProgress),
+  cancelSpeedTest: () => request.post<{ cancelled: boolean }>(`${BASE}/speedtest/cancel`),
   activateNode: (id: number) => request.post(`${BASE}/${id}/activate`),
   deleteNode: (id: number) => request.delete(`${BASE}/${id}`),
   deleteFailedNodes: (filter?: NodeFilterBase) =>

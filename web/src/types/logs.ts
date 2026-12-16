@@ -1,17 +1,17 @@
+export type LogViewMode = 'all' | 'error' | 'event' | 'core'
+
 export interface Log {
   id: number
   level: string
   tag: string
   message: string
   detail: string
+  count: number
   created_at: string
-  updated_at: string
 }
 
 export interface LogListResponse {
   items: Log[]
-  tags: string[]
-  levels: string[]
   has_more: boolean
-  next_cursor: string
+  next_before_id: number
 }

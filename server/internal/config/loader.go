@@ -14,6 +14,7 @@ type State struct {
 	system       SystemMeta
 	settings     UserSettings
 	activeNodeID uint
+	routingMode  string
 	mu           sync.RWMutex
 	store        SettingStore
 }
@@ -51,6 +52,12 @@ func (s *State) loadSettings() error {
 	var activeNodeID uint
 	s.loadSettingKeySilent("active_node_id", &activeNodeID)
 	s.activeNodeID = activeNodeID
+	var routingMode string
+	s.loadSettingKeySilent("routing_mode", &routingMode)
+	if !IsValidRoutingMode(routingMode) {
+		routingMode = RoutingModeRule
+	}
+	s.routingMode = routingMode
 	if !speedTestLoaded || !geoLoaded {
 		return s.SaveUserSettings()
 	}
@@ -71,7 +78,11 @@ func (s *State) SystemMeta() SystemMeta {
 func (s *State) UserSettings() UserSettings {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.settings
+	copied := s.settings
+	if s.settings.SpeedTest.WebsiteTargets != nil {
+		copied.SpeedTest.WebsiteTargets = append([]SpeedTestTarget(nil), s.settings.SpeedTest.WebsiteTargets...)
+	}
+	return copied
 }
 
 func cloneSystemMeta(system SystemMeta) SystemMeta {

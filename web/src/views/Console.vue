@@ -19,12 +19,16 @@
           <circle cx="15" cy="24.27" r="0.9" fill="rgba(255,255,255,0.86)"/>
         </svg>
         <span>VXRAY</span>
+        <span v-if="serverOffline" class="conn-offline">
+          <i class="conn-dot" />服务已断开，重连中...
+        </span>
       </div>
       <div v-if="activeTaskStatus" class="task-status-bar">
         <span class="task-title">{{ activeTaskStatus.title }}</span>
         <span class="task-progress">{{ formatTaskNumber(activeTaskStatus.completed, activeTaskStatus.total) }}<span class="sep">/</span>{{ formatTaskNumber(activeTaskStatus.total, activeTaskStatus.total) }}</span>
         <span class="task-metric success">可用 {{ formatTaskNumber(activeTaskStatus.available, activeTaskStatus.total) }}</span>
         <span class="task-metric failed">失败 {{ formatTaskNumber(activeTaskStatus.failed, activeTaskStatus.total) }}</span>
+        <button v-if="operationStore.type === 'node_speedtest'" type="button" class="vx-mini-btn danger task-cancel-btn" @click="cancelSpeedTest">取消</button>
       </div>
       <div class="node-summary">
         <span>全部 <strong>{{ nodeSummary.all || '-' }}</strong></span>
@@ -38,12 +42,14 @@
       <ControlPanel
         ref="controlPanelRef"
         :logs-visible="!logsCollapsed"
+        :has-unread-error="hasUnreadError"
         :speed-test-disabled="autoSpeedTestPending"
         :batch-loading="batchWebsiteSpeedTestLoading"
         :batch-progress="batchWebsiteSpeedTestProgress"
         @toggle-power="handlePowerToggle"
         @toggle-proxy="handleProxyToggle"
         @toggle-tun="handleTunToggle"
+        @change-routing-mode="handleRoutingModeChange"
         @toggle-logs="toggleLogs"
         @speed-test="runWebsiteSpeedTest"
         @batch-website-speed-test="runBatchWebsiteSpeedTest"
@@ -53,9 +59,10 @@
         @open-xray-config="openXrayConfigModal"
         @open-settings="openSettingsModal"
         @open-runtime="openRuntimeModal"
+        @open-active-node="openNodeDetail"
       />
 
-      <div class="work-pane">
+      <div class="work-pane" :class="{ 'logs-open': !logsCollapsed }">
         <NodeToolbar
           ref="nodeToolbarRef"
           :subscription-updating="batchUpdating"
@@ -83,15 +90,16 @@
     <LogPanel
       ref="logPanelRef"
       v-model:collapsed="logsCollapsed"
-      v-model:auto-refresh="logsAutoRefresh"
-      v-model:level="logFilter.level"
-      v-model:tag="logFilter.tag"
-      v-model:keyword="logFilter.keyword"
+      v-model:view="logView"
+      v-model:keyword="logKeyword"
+      v-model:expanded-id="logExpandedId"
       :logs="logs"
-      :tags="logTags"
-      :levels="logLevels"
+      :buffered-count="logBufferedCount"
       :loading="logLoading"
       :has-more="logHasMore"
+      @update:inspect-history="v => logInspectHistory = v"
+      @jump-latest="flushBufferedLogs"
+      @copy-diagnostic="copyDiagnosticSnapshot"
       @clear="clearLogs"
       @load-more="loadMoreLogs"
     />
@@ -119,7 +127,6 @@
     <XrayConfigDialog
       v-model="xrayConfigVisible"
       @save="handleSaveXrayConfig"
-      @saved="handleXrayConfigSaved"
     />
 
     <RuntimeDialog
@@ -136,25 +143,28 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { onKeyStroke } from '@vueuse/core'
 import ControlPanel from '@/components/console/ControlPanel.vue'
 import LogPanel from '@/components/console/LogPanel.vue'
-import NodeDetailDialog from '@/components/console/NodeDetailDialog.vue'
 import NodeTable from '@/components/console/NodeTable.vue'
 import NodeToolbar from '@/components/console/NodeToolbar.vue'
-import RuntimeDialog from '@/components/console/RuntimeDialog.vue'
-import SpeedTestTargetsDialog from '@/components/console/SpeedTestTargetsDialog.vue'
-import SubscriptionManagerDialog from '@/components/console/SubscriptionManagerDialog.vue'
-import SystemSettingsDialog from '@/components/console/SystemSettingsDialog.vue'
-import XrayConfigDialog from '@/components/console/XrayConfigDialog.vue'
-import { useNodeStore, useOperationStore, useSettingsStore, useXrayStore } from '@/stores'
-import { useAutoRefresh, useConsoleHandlers, useConsoleLogs, useConsoleRefresh, useModalState, useNodeActions, useSpeedTest, useSubscriptionManager, useWebsiteSpeedTest } from '@/composables'
-import { STATUS_REFRESH_INTERVAL } from '@/constants'
-import { handleError } from '@/utils/message'
-import type { Node } from '@/types'
+import { useNodeStore, useOperationStore, useSettingsStore, useTunStore, useXrayStore } from '@/stores'
+import { useConsoleHandlers, useConsoleLogs, useConsoleRefresh, useModalState, useNodeActions, useSpeedTest, useSubscriptionManager, useWebsiteSpeedTest } from '@/composables'
+import { API_BASE_URL } from '@/constants'
+import { copyText } from '@/utils/clipboard'
+import { handleError, setLogJumpHandler } from '@/utils/message'
+import type { Log, Node, XrayStatusResponse } from '@/types'
+
+const NodeDetailDialog = defineAsyncComponent(() => import('@/components/console/NodeDetailDialog.vue'))
+const RuntimeDialog = defineAsyncComponent(() => import('@/components/console/RuntimeDialog.vue'))
+const SpeedTestTargetsDialog = defineAsyncComponent(() => import('@/components/console/SpeedTestTargetsDialog.vue'))
+const SubscriptionManagerDialog = defineAsyncComponent(() => import('@/components/console/SubscriptionManagerDialog.vue'))
+const SystemSettingsDialog = defineAsyncComponent(() => import('@/components/console/SystemSettingsDialog.vue'))
+const XrayConfigDialog = defineAsyncComponent(() => import('@/components/console/XrayConfigDialog.vue'))
 
 const xrayStore = useXrayStore()
+const tunStore = useTunStore()
 const nodeStore = useNodeStore()
 const settingsStore = useSettingsStore()
 const operationStore = useOperationStore()
@@ -166,17 +176,20 @@ const logPanelRef = ref()
 
 const {
   collapsed: logsCollapsed,
-  autoRefresh: logsAutoRefresh,
+  view: logView,
+  keyword: logKeyword,
   logs,
-  tags: logTags,
-  levels: logLevels,
+  bufferedCount: logBufferedCount,
   loading: logLoading,
   hasMore: logHasMore,
-  filter: logFilter,
-  applySnapshot: applyLogsSnapshot,
-  loadLogs,
+  inspectHistory: logInspectHistory,
+  expandedId: logExpandedId,
+  hasUnreadError,
+  pushLogs,
   loadMore: loadMoreLogs,
+  flushBufferedLogs,
   clearLogs,
+  openToLatestError,
   handleConsoleClick
 } = useConsoleLogs(() => [
   controlPanelRef.value?.$el,
@@ -188,14 +201,14 @@ const {
 const {
   nodeSummary, runtimePorts,
   refreshConsole, refreshNodes, refreshConsoleAndNodes
-} = useConsoleRefresh({ applyLogsSnapshot })
+} = useConsoleRefresh()
 
 const refreshContext = { refreshConsole, refreshConsoleAndNodes }
 
 const {
   speedTestTaskStatus,
   autoSpeedTestPending,
-  handleRetestTimeout, handleSpeedTestAvailable, handleNodeSpeedTest,
+  handleRetestTimeout, handleSpeedTestAvailable, handleNodeSpeedTest, cancelSpeedTest,
   triggerAutoSpeedTest,
   restoreSpeedTestStatus, cleanup: cleanupSpeedTest
 } = useSpeedTest(refreshContext)
@@ -240,9 +253,9 @@ const {
 const selectedNode = ref<Node | null>(null)
 
 const {
-  handlePowerToggle, handleProxyToggle, handleTunToggle,
+  handlePowerToggle, handleProxyToggle, handleTunToggle, handleRoutingModeChange,
   openSettingsModal, openRuntimeModal, openXrayConfigModal,
-  handleSaveUserSettings, handleSaveXrayConfig, handleXrayConfigSaved
+  handleSaveUserSettings, handleSaveXrayConfig
 } = useConsoleHandlers({ refreshContext, openModal })
 
 function formatTaskNumber(value: number, total: number) {
@@ -262,6 +275,11 @@ const onKey = (fn: () => void, disabled?: () => boolean) => (e: KeyboardEvent) =
 }
 
 onKeyStroke(matchKey('KeyG'), onKey(toggleLogs))
+onKeyStroke('Escape', e => {
+  if (logsCollapsed.value) return
+  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
+  logsCollapsed.value = true
+})
 onKeyStroke(matchKey('KeyT'), onKey(handleRetestTimeout, () => operationStore.running))
 onKeyStroke(matchKey('KeyR'), onKey(
   () => batchWebsiteSpeedTestLoading.value ? cancelBatchWebsiteSpeedTest() : runBatchWebsiteSpeedTest(),
@@ -279,9 +297,79 @@ async function loadPageData() {
 
 function openNodeDetail(node: Node) { selectedNode.value = node; openModal('nodeDetail') }
 
-onMounted(() => { loadPageData().catch(e => handleError(e, '加载主页面数据失败')) })
-onBeforeUnmount(() => { cleanupSpeedTest() })
-useAutoRefresh(() => xrayStore.fetchStatus(), STATUS_REFRESH_INTERVAL, { onError: e => handleError(e, '刷新状态失败') })
+const serverOffline = ref(false)
+let runtimeEventSource: EventSource | null = null
+
+async function copyDiagnosticSnapshot() {
+  const modeText = !xrayStore.isRunning
+    ? '已停止'
+    : `${tunStore.isEnabled ? 'TUN' : '用户态'} / ${xrayStore.routingMode}`
+  const lines = [
+    '### VXRay 诊断快照',
+    `- Xray 版本: ${xrayStore.xrayVersion || '-'} | 状态: ${modeText} | 端口: HTTP ${runtimePorts.http || '-'} / SOCKS ${runtimePorts.socks || '-'}`,
+    `- 节点统计: 全部 ${nodeSummary.all} / 可用 ${nodeSummary.available} / 待测 ${nodeSummary.pending} / 超时 ${nodeSummary.timeout}`,
+    `- 最近日志 (${Math.min(logs.value.length, 30)} 条):`,
+    ...logs.value.slice(0, 30).map(l => `  - [${l.created_at}] [${l.level}] [${l.tag}] ${l.message}${l.detail ? ` ${l.detail}` : ''}`)
+  ]
+  await copyText(lines.join('\n'), '已复制诊断快照', '复制诊断快照失败')
+}
+
+function markOnline() {
+  if (!serverOffline.value) return
+  serverOffline.value = false
+  refreshConsole().catch(() => {})
+}
+
+function connectRuntimeEvents() {
+  if (runtimeEventSource || document.hidden) return
+  const es = new EventSource(`${API_BASE_URL}/events`)
+  es.onopen = markOnline
+  es.onerror = () => {
+    serverOffline.value = true
+  }
+  es.addEventListener('runtime', ev => {
+    try {
+      const data = JSON.parse((ev as MessageEvent).data) as XrayStatusResponse
+      markOnline()
+      xrayStore.applyRuntimeStatus(data)
+    } catch {
+      // ignore malformed SSE payload
+    }
+  })
+  es.addEventListener('logs', ev => {
+    try {
+      const batch = JSON.parse((ev as MessageEvent).data) as Log[]
+      markOnline()
+      pushLogs(batch)
+    } catch {
+      // ignore malformed SSE payload
+    }
+  })
+  runtimeEventSource = es
+}
+
+function disconnectRuntimeEvents() {
+  runtimeEventSource?.close()
+  runtimeEventSource = null
+}
+
+function handleVisibilityChange() {
+  if (document.hidden) disconnectRuntimeEvents()
+  else connectRuntimeEvents()
+}
+
+onMounted(() => {
+  setLogJumpHandler(openToLatestError)
+  loadPageData().catch(e => handleError(e, '加载主页面数据失败'))
+  connectRuntimeEvents()
+  document.addEventListener('visibilitychange', handleVisibilityChange)
+})
+onBeforeUnmount(() => {
+  setLogJumpHandler(null)
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
+  disconnectRuntimeEvents()
+  cleanupSpeedTest()
+})
 </script>
 
 <style scoped>
@@ -297,17 +385,6 @@ useAutoRefresh(() => xrayStore.fetchStatus(), STATUS_REFRESH_INTERVAL, { onError
   text-rendering: geometricPrecision;
 }
 
-.console-shell,
-:deep(.console-shell *) {
-  scrollbar-width: none;
-}
-
-:deep(.console-shell *)::-webkit-scrollbar {
-  display: none;
-  width: 0;
-  height: 0;
-}
-
 .console-main,
 .work-pane {
   flex: 1;
@@ -318,6 +395,11 @@ useAutoRefresh(() => xrayStore.fetchStatus(), STATUS_REFRESH_INTERVAL, { onError
 .work-pane {
   min-width: 0;
   flex-direction: column;
+  transition: padding-bottom .2s;
+}
+
+.work-pane.logs-open {
+  padding-bottom: var(--log-panel-height);
 }
 
 .console-header {
@@ -344,6 +426,27 @@ useAutoRefresh(() => xrayStore.fetchStatus(), STATUS_REFRESH_INTERVAL, { onError
   height: 20px;
   flex-shrink: 0;
   display: block;
+}
+
+.conn-offline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: var(--spacing-sm);
+  padding: 2px 10px;
+  border: 1px solid rgba(238, 122, 131, 0.35);
+  border-radius: 999px;
+  background: var(--danger-light);
+  color: var(--danger);
+  font-size: var(--font-xs);
+  font-weight: var(--weight-medium);
+}
+
+.conn-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--danger);
 }
 
 .node-summary {
@@ -403,6 +506,10 @@ useAutoRefresh(() => xrayStore.fetchStatus(), STATUS_REFRESH_INTERVAL, { onError
 
 .task-status-bar .task-metric.failed {
   color: var(--danger);
+}
+
+.task-cancel-btn {
+  margin-left: var(--spacing-xs);
 }
 
 .node-summary .error {

@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/xtls/xray-core/app/proxyman/command"
+	statscommand "github.com/xtls/xray-core/app/stats/command"
 	"github.com/xtls/xray-core/infra/conf"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -17,12 +20,42 @@ import (
 
 const proxyTag = "proxy"
 
-// InjectAPIConfig 让 xray config 具备 gRPC API 与动态 proxy 出站模型（幂等）：
-//  1. 覆写顶层 "api"（HandlerService 监听 127.0.0.1:port）；
-//  2. 剔除静态 "proxy" 出站（改由运行时动态 AddOutbound 管理，避免 tag 冲突）；
+// TrafficStats 表示一次 StatsService 查询返回的字节数统计。
+type TrafficStats struct {
+	Uplink   int64
+	Downlink int64
+}
+
+var (
+	apiConnMu   sync.Mutex
+	apiConnPort int
+	apiConn     *grpc.ClientConn
+)
+
+func getAPIConn(port int) (*grpc.ClientConn, error) {
+	apiConnMu.Lock()
+	defer apiConnMu.Unlock()
+	if apiConn != nil && apiConnPort == port {
+		return apiConn, nil
+	}
+	if apiConn != nil {
+		_ = apiConn.Close()
+		apiConn = nil
+	}
+	conn, err := grpc.NewClient(fmt.Sprintf("127.0.0.1:%d", port),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		return nil, fmt.Errorf("dial xray api: %w", err)
+	}
+	apiConn = conn
+	apiConnPort = port
+	return conn, nil
+}
+
+// InjectAPIConfig 让 xray config 具备 gRPC API（HandlerService + StatsService）与动态 proxy 出站模型（幂等）：
+//  1. 覆写顶层 "api"、"stats" 与 outbound 流量统计策略；
+//  2. 剔除静态 "proxy" 出站（由运行时生成或动态 AddOutbound 管理，避免 tag 冲突）；
 //  3. 追加/保留兜底 routing 规则，让未命中规则的流量走 "proxy"。
-//
-// 用户可经 UI 改配置，这三个不变量随时会被写没，故任何写配置的路径都要调用本函数。
 func InjectAPIConfig(path string, port int) error {
 	var cfg map[string]any
 	if err := utils.ReadJSON(path, &cfg); err != nil {
@@ -32,8 +65,12 @@ func InjectAPIConfig(path string, port int) error {
 	cfg["api"] = map[string]any{
 		"tag":      "api",
 		"listen":   fmt.Sprintf("127.0.0.1:%d", port),
-		"services": []string{"HandlerService"},
+		"services": []string{"HandlerService", "StatsService"},
 	}
+	if _, ok := cfg["stats"]; !ok {
+		cfg["stats"] = map[string]any{}
+	}
+	cfg["policy"] = ensureOutboundStatsPolicy(cfg["policy"])
 	cfg["outbounds"] = dropStaticProxy(cfg["outbounds"])
 	cfg["routing"] = ensureProxyFallback(cfg["routing"])
 
@@ -43,7 +80,21 @@ func InjectAPIConfig(path string, port int) error {
 	return nil
 }
 
-// filterOut 返回 items 中 drop 判定为 false 的元素，保持原顺序；非 map 元素一律保留。
+func ensureOutboundStatsPolicy(v any) map[string]any {
+	policy, _ := v.(map[string]any)
+	if policy == nil {
+		policy = map[string]any{}
+	}
+	system, _ := policy["system"].(map[string]any)
+	if system == nil {
+		system = map[string]any{}
+	}
+	system["statsOutboundUplink"] = true
+	system["statsOutboundDownlink"] = true
+	policy["system"] = system
+	return policy
+}
+
 func filterOut(items []any, drop func(map[string]any) bool) []any {
 	result := make([]any, 0, len(items))
 	for _, item := range items {
@@ -74,9 +125,6 @@ func ensureProxyFallback(v any) map[string]any {
 	return routing
 }
 
-// isProxyFallback 识别注入的兜底规则，两种形态都清：
-//   - 旧版裸规则 {"type","outboundTag"}：无匹配字段，xray 26.x 直接拒绝启动；
-//   - 新版 {"type","network","outboundTag"}：network=tcp,udp 的显式 catch-all。
 func isProxyFallback(rule map[string]any) bool {
 	t, _ := rule["type"].(string)
 	tag, _ := rule["outboundTag"].(string)
@@ -95,7 +143,6 @@ func isProxyFallback(rule map[string]any) bool {
 }
 
 // ApplyProxy 经 HandlerService 热替换 proxy 出站：先移除旧 handler（不存在则忽略），再重新 Add。
-// outbound 不会被修改——tag 打在 conf 结构上，避免污染调用方持有的 map。
 func ApplyProxy(port int, outbound types.Map) error {
 	if !pollUntil(3*time.Second, 100*time.Millisecond, func() bool { return portDialable(port) }) {
 		return fmt.Errorf("xray api not reachable on 127.0.0.1:%d", port)
@@ -115,19 +162,47 @@ func ApplyProxy(port int, outbound types.Map) error {
 		return fmt.Errorf("build outbound: %w", err)
 	}
 
+	conn, err := getAPIConn(port)
+	if err != nil {
+		return err
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	conn, err := grpc.NewClient(fmt.Sprintf("127.0.0.1:%d", port),
-		grpc.WithTransportCredentials(insecure.NewCredentials()))
-	if err != nil {
-		return fmt.Errorf("dial xray api: %w", err)
-	}
-	defer conn.Close()
-
 	client := command.NewHandlerServiceClient(conn)
 	_, _ = client.RemoveOutbound(ctx, &command.RemoveOutboundRequest{Tag: proxyTag})
 	if _, err := client.AddOutbound(ctx, &command.AddOutboundRequest{Outbound: handler}); err != nil {
 		return fmt.Errorf("add outbound: %w", err)
 	}
 	return nil
+}
+
+// QueryTraffic 经 StatsService 查询全部出站流量；reset=true 时查询并清零计数器用于计算实时速率。
+func QueryTraffic(port int, reset bool) (TrafficStats, error) {
+	conn, err := getAPIConn(port)
+	if err != nil {
+		return TrafficStats{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+	defer cancel()
+
+	client := statscommand.NewStatsServiceClient(conn)
+	resp, err := client.QueryStats(ctx, &statscommand.QueryStatsRequest{
+		Pattern: "outbound>>>",
+		Reset_:  reset,
+	})
+	if err != nil {
+		return TrafficStats{}, err
+	}
+
+	var stats TrafficStats
+	for _, s := range resp.GetStat() {
+		name := s.GetName()
+		if strings.HasSuffix(name, ">>>traffic>>>uplink") {
+			stats.Uplink += s.GetValue()
+		} else if strings.HasSuffix(name, ">>>traffic>>>downlink") {
+			stats.Downlink += s.GetValue()
+		}
+	}
+	return stats, nil
 }

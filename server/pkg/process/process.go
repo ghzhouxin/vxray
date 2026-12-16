@@ -22,11 +22,18 @@ type Options struct {
 	OnLine  LogCallback
 }
 
+// tailLines 保留最近若干行输出：启动失败时把 xray 的真实报错（如 EADDRINUSE）带回给调用方，
+// 否则只能得到一句 "exited during startup"，无从排查。
+const tailLines = 20
+
 type Process struct {
 	opts   Options
 	cmd    *exec.Cmd
 	exited chan struct{}
 	mu     sync.Mutex
+
+	tailMu sync.Mutex
+	tail   []string
 }
 
 func New(opts Options) *Process {
@@ -67,9 +74,10 @@ func (p *Process) Start() error {
 
 	p.cmd = cmd
 	p.exited = make(chan struct{})
+	drained := make(chan struct{})
 
-	go p.drain(pr)
-	go p.wait(pr)
+	go func() { defer close(drained); p.drain(pr) }()
+	go p.wait(cmd, pr, p.exited, drained)
 
 	return nil
 }
@@ -89,6 +97,7 @@ func (p *Process) drain(pr *os.File) {
 	scanner.Buffer(make([]byte, 0, 64*1024), 256*1024)
 	for scanner.Scan() {
 		line := scanner.Text()
+		p.pushTail(line)
 		if logFile != nil {
 			_, _ = fmt.Fprintln(logFile, line)
 		}
@@ -98,11 +107,46 @@ func (p *Process) drain(pr *os.File) {
 	}
 }
 
-func (p *Process) wait(pr *os.File) {
-	_ = p.cmd.Wait()
-	// 关闭读端使 drain 收 EOF 退出（logFile 由 drain 关闭）。
-	pr.Close()
-	close(p.exited)
+func (p *Process) pushTail(line string) {
+	p.tailMu.Lock()
+	defer p.tailMu.Unlock()
+	if len(p.tail) >= tailLines {
+		p.tail = p.tail[1:]
+	}
+	p.tail = append(p.tail, line)
+}
+
+// Tail 返回最近的输出行（最多 tailLines 行）。
+func (p *Process) Tail() []string {
+	p.tailMu.Lock()
+	defer p.tailMu.Unlock()
+	return append([]string(nil), p.tail...)
+}
+
+// WaitExited 等待进程退出，返回是否在 timeout 内退出。
+func (p *Process) WaitExited(timeout time.Duration) bool {
+	select {
+	case <-p.Exited():
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
+// drainGrace 子进程退出后给 drain 读完管道残留输出的宽限。启动失败的关键报错往往是最后
+// 几行，立即关闭读端会把它们丢掉；但不能无限等：root 模式下真实 xray 是 sudo 的子进程，
+// 继承了写端，sudo 前端退出后管道可能永远收不到 EOF。
+const drainGrace = 500 * time.Millisecond
+
+func (p *Process) wait(cmd *exec.Cmd, pr *os.File, exited, drained chan struct{}) {
+	_ = cmd.Wait()
+	select {
+	case <-drained:
+	case <-time.After(drainGrace):
+		// 关闭读端使 drain 退出（logFile 由 drain 关闭）。
+		pr.Close()
+	}
+	close(exited)
 }
 
 func (p *Process) Stop(timeout time.Duration) error {

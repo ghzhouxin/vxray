@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"v2ray-server/internal/constants"
@@ -19,12 +21,16 @@ import (
 	"gorm.io/gorm"
 )
 
+const progressTypeSubscription = "subscription_update"
+
+var ErrSubscriptionRefreshRunning = errors.New("subscription_refresh_running")
+
 type SubscriptionService struct {
-	repo     *repository.SubscriptionRepository
-	nodeRepo *repository.NodeRepository
-	logger   *TaggedLogger
-	client   *http.Client
-	batchBus *ProgressBus
+	repo         *repository.SubscriptionRepository
+	nodeRepo     *repository.NodeRepository
+	logger       *TaggedLogger
+	client       *http.Client
+	batchRunning atomic.Bool
 }
 
 // BatchUpdateResult 汇总批量订阅更新的结果。
@@ -43,12 +49,15 @@ func NewSubscriptionService(db *gorm.DB, logSvc *LogService, nodeRepo *repositor
 	}
 }
 
-// PrepareBatchBus 创建新的进度总线并设置到服务上，供 SSE handler 在启动批量更新前订阅。
-func (s *SubscriptionService) PrepareBatchBus() *ProgressBus {
+// AcquireBatchBus 独占一次批量订阅更新任务并返回其进度总线；已有任务运行时返回 ErrSubscriptionRefreshRunning。
+// 调用方必须将返回的 bus 交给 RunNodesBatch（由其负责释放独占标记与终结总线）。
+func (s *SubscriptionService) AcquireBatchBus() (*ProgressBus, error) {
+	if !s.batchRunning.CompareAndSwap(false, true) {
+		return nil, ErrSubscriptionRefreshRunning
+	}
 	bus := NewProgressBus()
 	bus.Start()
-	s.batchBus = bus
-	return bus
+	return bus, nil
 }
 
 func (s *SubscriptionService) log(op string, id uint, name string, err error) {
@@ -105,10 +114,26 @@ func (s *SubscriptionService) Delete(id uint) error {
 }
 
 func (s *SubscriptionService) UpdateNodesBatch(ctx context.Context, ids []uint) (*BatchUpdateResult, error) {
+	bus, err := s.AcquireBatchBus()
+	if err != nil {
+		return nil, err
+	}
+	return s.RunNodesBatch(ctx, ids, bus)
+}
+
+func (s *SubscriptionService) RunNodesBatch(ctx context.Context, ids []uint, bus *ProgressBus) (*BatchUpdateResult, error) {
+	defer s.batchRunning.Store(false)
+
 	targetIDs := ids
 	if len(targetIDs) == 0 {
 		subs, err := s.List()
 		if err != nil {
+			bus.Publish(OperationProgress{
+				Type:    progressTypeSubscription,
+				Status:  "failed",
+				Error:   err.Error(),
+				Message: "读取订阅列表失败",
+			}, true)
 			return nil, err
 		}
 		targetIDs = make([]uint, 0, len(subs))
@@ -118,16 +143,10 @@ func (s *SubscriptionService) UpdateNodesBatch(ctx context.Context, ids []uint) 
 	}
 
 	result := &BatchUpdateResult{Total: len(targetIDs)}
-	bus := s.batchBus
-	if bus == nil {
-		bus = NewProgressBus()
-		bus.Start()
-		s.batchBus = bus
-	}
 
 	prog := func(completed int, id uint, msg, errMsg string) {
 		bus.Publish(OperationProgress{
-			Type:      "subscription_update",
+			Type:      progressTypeSubscription,
 			Status:    "running",
 			Total:     result.Total,
 			Completed: completed,
@@ -141,6 +160,9 @@ func (s *SubscriptionService) UpdateNodesBatch(ctx context.Context, ids []uint) 
 
 	prog(0, 0, "开始更新订阅", "")
 	for i, id := range targetIDs {
+		if ctx.Err() != nil {
+			break
+		}
 		prog(i, id, "正在更新订阅", "")
 		if err := s.UpdateNodes(ctx, id); err != nil {
 			result.Failed++
@@ -156,10 +178,10 @@ func (s *SubscriptionService) UpdateNodesBatch(ctx context.Context, ids []uint) 
 		finalStatus = "failed"
 	}
 	bus.Publish(OperationProgress{
-		Type:      "subscription_update",
+		Type:      progressTypeSubscription,
 		Status:    finalStatus,
 		Total:     result.Total,
-		Completed: result.Total,
+		Completed: result.Success + result.Failed,
 		Success:   result.Success,
 		Failed:    result.Failed,
 		Message:   "订阅批量更新完成",

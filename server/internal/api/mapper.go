@@ -4,17 +4,7 @@ import (
 	"v2ray-server/internal/config"
 	"v2ray-server/internal/dto"
 	"v2ray-server/internal/model"
-	"v2ray-server/internal/service"
 )
-
-// toNodeInfo converts a single node to its service-level NodeInfo projection.
-func toNodeInfo(node *model.Node) *service.NodeInfo {
-	if node == nil {
-		return nil
-	}
-	infos := service.ToNodeInfos([]*model.Node{node})
-	return &infos[0]
-}
 
 func toSubscriptionDTO(m model.Subscription) dto.SubscriptionDTO {
 	return dto.SubscriptionDTO{
@@ -38,14 +28,18 @@ func toSubscriptionDTOs(items []model.Subscription) []dto.SubscriptionDTO {
 }
 
 func toLogDTO(m model.Log) dto.LogDTO {
+	count := m.Count
+	if count <= 0 {
+		count = 1
+	}
 	return dto.LogDTO{
 		ID:        m.ID,
 		Level:     m.Level,
-		Message:   m.Message,
 		Tag:       m.Tag,
+		Message:   m.Message,
 		Detail:    m.Detail,
+		Count:     count,
 		CreatedAt: m.CreatedAt,
-		UpdatedAt: m.UpdatedAt,
 	}
 }
 

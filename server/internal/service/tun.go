@@ -8,6 +8,8 @@ import (
 
 	"v2ray-server/internal/config"
 	"v2ray-server/internal/constants"
+	"v2ray-server/pkg/proxy"
+	"v2ray-server/pkg/types"
 	"v2ray-server/pkg/xray"
 )
 
@@ -35,32 +37,60 @@ func (s TunState) String() string {
 var ErrTunBusy = errors.New("tun mode is transitioning, please wait")
 
 const (
-	userStartAttempts      = 10
-	userStartRetryInterval = 400 * time.Millisecond
+	// portHandoverWait 覆盖 macOS 跨 UID（root ↔ user）交接时的 2*MSL（30s）TIME_WAIT 窗口；
+	// 端口空闲时会立即返回，不增加正常切换耗时。
+	portHandoverWait       = 35 * time.Second
+	userStartDeadline      = 10 * time.Second
+	userStartRetryInterval = 500 * time.Millisecond
 )
 
 // TunService 编排 root 与 user 两个 Manager：root 跑 TUN 配置，
 // user 在 TUN 关闭或回滚时恢复用户态代理。
 type TunService struct {
-	root          *xray.Manager
-	user          *xray.Manager
-	cfg           *config.State
-	logger        *TaggedLogger
-	state         atomic.Int32
-	onRootStarted func() // root xray 启动/重启成功后的回调（下发活动节点出站）
+	root            *xray.Manager
+	user            *xray.Manager
+	proxy           *proxy.Manager
+	cfg             *config.State
+	logger          *TaggedLogger
+	state           atomic.Int32
+	proxyWasEnabled atomic.Bool
+	proxyOutbound   func() types.Map
 }
 
-func NewTunService(root, user *xray.Manager, cfg *config.State, logSvc *LogService) *TunService {
+func NewTunService(root, user *xray.Manager, proxyMgr *proxy.Manager, cfg *config.State, logSvc *LogService) *TunService {
 	return &TunService{
 		root:          root,
 		user:          user,
+		proxy:         proxyMgr,
 		cfg:           cfg,
 		logger:        logSvc.NewTaggedLogger(constants.TagTun),
-		onRootStarted: func() {}, // 默认空实现：调用点无需判空
+		proxyOutbound: func() types.Map { return nil },
 	}
 }
 
-func (s *TunService) SetRootStartedCallback(cb func()) { s.onRootStarted = cb }
+func (s *TunService) Preflight() xray.TunPreflight {
+	return xray.CheckTunPreflight(s.cfg.SystemMeta().Xray.Binary)
+}
+
+func (s *TunService) SetProxyOutboundProvider(fn func() types.Map) {
+	if fn != nil {
+		s.proxyOutbound = fn
+	}
+}
+
+func (s *TunService) prepareConfig(enableTun bool) (string, error) {
+	paths := s.cfg.SystemMeta().Paths
+	dst := paths.RuntimeConfigPath
+	if enableTun {
+		dst = paths.TunConfigPath
+	}
+	err := xray.PrepareRuntimeConfig(paths.XrayConfigPath, dst, xray.RuntimeOptions{
+		EnableTun:    enableTun,
+		RoutingMode:  s.cfg.RoutingMode(),
+		InitialProxy: s.proxyOutbound(),
+	})
+	return dst, err
+}
 
 func (s *TunService) Enable() error {
 	if s.Status() == TunEnabled {
@@ -70,29 +100,36 @@ func (s *TunService) Enable() error {
 		return ErrTunBusy
 	}
 
-	paths := s.cfg.SystemMeta().Paths
-	if err := xray.InjectTunInbound(paths.XrayConfigPath, paths.TunConfigPath); err != nil {
+	tunConfig, err := s.prepareConfig(true)
+	if err != nil {
 		return s.enableFailed("注入 TUN 配置失败", err)
+	}
+	if s.proxy != nil && s.proxy.IsEnabled() {
+		if _, err := s.proxy.Toggle(false); err != nil {
+			s.logger.Error("开启 TUN 前自动关闭系统代理失败", map[string]any{"error": err.Error()})
+		} else {
+			s.proxyWasEnabled.Store(true)
+			s.logger.Info("开启 TUN 前已自动关闭系统代理", nil)
+		}
 	}
 	if s.user.Running() {
 		if err := s.user.Stop(); err != nil {
 			return s.enableFailed("停止用户态 xray 失败", err)
 		}
 	}
-	if err := s.root.Start(paths.TunConfigPath); err != nil {
+	s.waitPortsFree(tunConfig)
+	if err := s.root.Start(tunConfig); err != nil {
 		return s.enableFailed("启动 root xray 失败", err)
 	}
 
 	s.state.Store(int32(TunEnabled))
-	s.onRootStarted()
 	s.logger.Info("TUN 模式已开启", nil)
 	return nil
 }
 
-// enableFailed 开启失败回滚：恢复用户态代理（fallbackToUser 负责把状态落到 Disabled）。
 func (s *TunService) enableFailed(reason string, cause error) error {
 	s.logger.Error("开启 TUN 失败", map[string]any{"reason": reason, "error": cause.Error()})
-	s.fallbackToUser()
+	_ = s.fallbackToUser()
 	return fmt.Errorf("%s: %w", reason, cause)
 }
 
@@ -106,9 +143,9 @@ func (s *TunService) Disable() error {
 
 	if err := s.root.Stop(); err != nil {
 		s.state.Store(int32(TunEnabled)) // root 仍存活，回滚状态
+		s.logger.Error("关闭 TUN 失败：root xray 未能停止", map[string]any{"error": err.Error()})
 		return fmt.Errorf("stop root xray: %w", err)
 	}
-	// 状态保持 Transitioning 直到用户态代理真正恢复：fallbackToUser 负责落到 Disabled。
 	if err := s.fallbackToUser(); err != nil {
 		return fmt.Errorf("restart user xray: %w", err)
 	}
@@ -116,92 +153,89 @@ func (s *TunService) Disable() error {
 	return nil
 }
 
-// waitSocksFree 等待 socks 端口释放再恢复 user xray，避免端口被垂死 root 进程
-// 短暂持有导致 user xray bind 失败。
-func (s *TunService) waitSocksFree() {
-	ports, err := s.cfg.XrayPorts()
-	if err != nil || ports.SOCKSPort == 0 {
-		return
-	}
-	if !xray.WaitPortClosed(ports.SOCKSPort, 3*time.Second) {
-		s.logger.Info("socks 端口未及时释放，继续恢复用户态 xray", nil)
+func (s *TunService) waitPortsFree(configPath string) {
+	if busy := xray.WaitPortsFree(configPath, portHandoverWait); len(busy) > 0 {
+		s.logger.Info("部分端口未及时释放，继续启动", map[string]any{"busy": fmt.Sprint(busy)})
 	}
 }
 
-// fallbackToUser 从 root 模式回退到用户态：幂等停 root → 等端口释放 → 恢复 user。
-// 供 Enable 失败回滚、Disable、root 崩溃回退三处复用。
-//
-// 本函数独占整段状态转换：进入即置 Transitioning，退出（defer）才落到 Disabled。
-// 若调用方提前置 Disabled，并发 Enable 会在回退尚未结束时抢到 Disabled→Transitioning，
-// 两条转换重叠——状态机正是为避免这件事而存在。
+// fallbackToUser 幂等停 root → 生成带当前活动节点的运行配置 → 等端口释放 → 恢复 user → 恢复系统代理。
+// 进入即置 Transitioning，退出（defer）才落到 Disabled，防止并发 Enable 在回退未完成时重入。
 func (s *TunService) fallbackToUser() error {
 	s.state.Store(int32(TunTransitioning))
 	defer s.state.Store(int32(TunDisabled))
-	if s.root.Running() {
-		if err := s.root.Stop(); err != nil {
-			s.logger.Error("回退停止 root xray 失败", map[string]any{"error": err.Error()})
+
+	if err := s.root.Stop(); err != nil {
+		s.logger.Error("回退停止 root xray 失败", map[string]any{"error": err.Error()})
+	}
+	userConfig, err := s.prepareConfig(false)
+	if err != nil {
+		s.logger.Error("生成用户态运行配置失败", map[string]any{"error": err.Error()})
+		return err
+	}
+	s.waitPortsFree(userConfig)
+
+	if err := s.startUserWithRetry(userConfig, userStartDeadline); err != nil {
+		s.logger.Error("恢复用户态 xray 失败", map[string]any{"error": err.Error()})
+		return err
+	}
+	if s.proxy != nil && s.proxyWasEnabled.Swap(false) {
+		if _, err := s.proxy.Toggle(true); err != nil {
+			s.logger.Error("TUN 关闭后自动恢复系统代理失败", map[string]any{"error": err.Error()})
+		} else {
+			s.logger.Info("TUN 关闭后已自动恢复系统代理", nil)
 		}
 	}
-	s.waitSocksFree()
-	if s.user.Running() {
-		return nil
-	}
-	// 垂死 root 进程交还 socks 端口存在时间窗口，此时启动会因 EADDRINUSE 立即退出。
-	// 退避重试吸收这段窗口，避免把一次瞬时端口冲突上报成「TUN 关闭失败」并把用户
-	// 置于无代理状态。
-	configPath := s.cfg.SystemMeta().Paths.XrayConfigPath
-	var err error
-	for attempt := 0; attempt < userStartAttempts; attempt++ {
-		if attempt > 0 {
-			time.Sleep(userStartRetryInterval)
-		}
-		if err = s.user.Start(configPath); err == nil {
-			return nil
-		}
-	}
-	s.logger.Error("恢复用户态 xray 失败", map[string]any{"error": err.Error(), "attempts": userStartAttempts})
-	return err
+	return nil
 }
 
-// handleRootCrash root Manager 崩溃回调：清状态并恢复用户态代理。
+func (s *TunService) startUserWithRetry(configPath string, deadline time.Duration) error {
+	end := time.Now().Add(deadline)
+	for {
+		if s.user.Running() {
+			return nil
+		}
+		err := s.user.Start(configPath)
+		if err == nil || s.user.Running() {
+			return nil
+		}
+		if time.Now().Add(userStartRetryInterval).After(end) {
+			return err
+		}
+		time.Sleep(userStartRetryInterval)
+	}
+}
+
 func (s *TunService) handleRootCrash() {
 	if !s.casState(TunEnabled, TunTransitioning) {
 		return
 	}
 	s.logger.Error("root xray 意外退出，回退用户态模式", nil)
-	s.fallbackToUser()
+	_ = s.fallbackToUser()
 }
 
 func (s *TunService) Shutdown() {
-	// 无条件尝试停止 root：Enable 进行中应用退出时也要卸载 root 副作用
 	if err := s.root.Stop(); err != nil {
 		s.logger.Error("关闭 TUN root xray 失败", map[string]any{"error": err.Error()})
 	}
 	s.state.Store(int32(TunDisabled))
 }
 
-// restartRoot 重新注入 TUN 配置并重启 root xray（仅用于显式重启），启动成功后回调用以重下发活动节点。
 func (s *TunService) restartRoot() error {
-	paths := s.cfg.SystemMeta().Paths
-	if err := xray.InjectTunInbound(paths.XrayConfigPath, paths.TunConfigPath); err != nil {
+	tunConfig, err := s.prepareConfig(true)
+	if err != nil {
 		return fmt.Errorf("reinject tun config: %w", err)
 	}
-	if err := s.root.Restart(paths.TunConfigPath); err != nil {
+	if err := s.root.Restart(tunConfig); err != nil {
 		return fmt.Errorf("restart root xray: %w", err)
 	}
-	s.onRootStarted()
 	s.logger.Info("root xray 已重启", nil)
 	return nil
 }
 
-func (s *TunService) Status() TunState {
-	return TunState(s.state.Load())
-}
-
-func (s *TunService) IsEnabled() bool {
-	return s.Status() == TunEnabled
-}
-
+func (s *TunService) Status() TunState      { return TunState(s.state.Load()) }
+func (s *TunService) IsEnabled() bool       { return s.Status() == TunEnabled }
+func (s *TunService) IsTransitioning() bool { return s.Status() == TunTransitioning }
 func (s *TunService) casState(old, new TunState) bool {
 	return s.state.CompareAndSwap(int32(old), int32(new))
 }

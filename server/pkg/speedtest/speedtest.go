@@ -69,7 +69,7 @@ func New(cfg Config) *SpeedTest {
 }
 
 // TestOutbound 经临时 xray 实例测单节点延迟。
-func (st *SpeedTest) TestOutbound(outbound types.Map, nodeID uint) *Result {
+func (st *SpeedTest) TestOutbound(ctx context.Context, outbound types.Map, nodeID uint) *Result {
 	if outbound == nil {
 		return failResult(nodeID, "outbound config is nil")
 	}
@@ -79,14 +79,14 @@ func (st *SpeedTest) TestOutbound(outbound types.Map, nodeID uint) *Result {
 			return -1, err
 		}
 		defer closeInstance(instance)
-		return st.measureDelay(instance)
+		return st.measureDelay(ctx, instance)
 	})
 }
 
 // TestTargetViaProxy 经由运行中 xray 的 socks 端口测单目标延迟（网站测速用）。
 func (st *SpeedTest) TestTargetViaProxy(socksPort int, targetURL string) *Result {
 	return safeMeasure(0, func() (int64, error) {
-		return st.measureDelayViaProxy(socksPort, targetURL)
+		return st.measureDelayViaProxy(context.Background(), socksPort, targetURL)
 	})
 }
 
@@ -152,32 +152,29 @@ func (r *testRun) record(result Result) {
 }
 
 // TestNodes 并发测速所有节点：TCP 预筛快速排除死节点，通过者立即流入
-// xray 实例测速。结果经 onResult 交付（保证不丢失），
-// 进度事件写入 progressChan（有损，仅供 UI 展示）。
-func (st *SpeedTest) TestNodes(nodes []Node, progressChan chan<- Progress, onResult func(Result)) {
+// xray 实例测速。支持通过 ctx 中途取消，已完成的节点结果正常交付。
+func (st *SpeedTest) TestNodes(ctx context.Context, nodes []Node, progressChan chan<- Progress, onResult func(Result)) {
 	defer func() {
 		if progressChan != nil {
 			close(progressChan)
 		}
 	}()
 
-	if len(nodes) == 0 {
+	if len(nodes) == 0 || ctx.Err() != nil {
 		return
 	}
 	run := &testRun{progress: progressChan, onResult: onResult, total: len(nodes)}
 
 	passedChan := make(chan Node, st.cfg.Concurrency())
 	go func() {
-		st.tcpPrescreen(nodes, run, passedChan)
+		st.tcpPrescreen(ctx, nodes, run, passedChan)
 		close(passedChan)
 	}()
-	st.testOutbounds(run, passedChan)
+	st.testOutbounds(ctx, run, passedChan)
 }
 
 // tcpPrescreen 对节点做 TCP+TLS 连通性预筛，通过的送入 passedChan，失败的记入 run。
-// 并发为测速并发的 2 倍（预筛是轻量握手）；预算取单次测速超时的 3/4，
-// 确保死节点不占用主测速时间窗。
-func (st *SpeedTest) tcpPrescreen(nodes []Node, run *testRun, passedChan chan<- Node) {
+func (st *SpeedTest) tcpPrescreen(ctx context.Context, nodes []Node, run *testRun, passedChan chan<- Node) {
 	const (
 		prescreenFactor = 2
 		maxPrescreen    = 256
@@ -188,29 +185,41 @@ func (st *SpeedTest) tcpPrescreen(nodes []Node, run *testRun, passedChan chan<- 
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, concurrency)
 	for _, node := range nodes {
+		if ctx.Err() != nil {
+			break
+		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			wg.Wait()
+			return
+		}
 		wg.Add(1)
 		go func(n Node) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-
-			if err := prescreenNode(n, budget); err != nil {
+			defer func() { <-sem; wg.Done() }()
+			if err := prescreenNode(ctx, n, budget); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
 				run.record(Result{NodeID: n.ID, Latency: -1, Error: err.Error()})
 				return
 			}
-			passedChan <- n
+			select {
+			case passedChan <- n:
+			case <-ctx.Done():
+			}
 		}(node)
 	}
 	wg.Wait()
 }
 
 // prescreenNode 做 TCP+TLS 连通性预筛，通过返回 nil。
-func prescreenNode(n Node, budget time.Duration) error {
+func prescreenNode(parent context.Context, n Node, budget time.Duration) error {
 	if n.Addr == "" || n.Port == 0 {
 		return nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 
 	// defer conn.Close() 统一覆盖 TLS 与非 TLS 路径，避免 fd 泄漏。
@@ -230,19 +239,29 @@ func prescreenNode(n Node, budget time.Duration) error {
 }
 
 // testOutbounds 从 channel 读取通过预筛的节点，做完整 xray 测速，结果记入 run。
-func (st *SpeedTest) testOutbounds(run *testRun, passedChan <-chan Node) {
+func (st *SpeedTest) testOutbounds(ctx context.Context, run *testRun, passedChan <-chan Node) {
 	sem := make(chan struct{}, st.cfg.Concurrency())
 
 	var wg sync.WaitGroup
 	for node := range passedChan {
+		if ctx.Err() != nil {
+			break
+		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			wg.Wait()
+			return
+		}
 		n := node
 		wg.Add(1)
 		go func() {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-
-			run.record(*st.TestOutbound(n.Outbound, n.ID))
+			defer func() { <-sem; wg.Done() }()
+			res := st.TestOutbound(ctx, n.Outbound, n.ID)
+			if ctx.Err() != nil && res.Error != "" {
+				return
+			}
+			run.record(*res)
 		}()
 	}
 	wg.Wait()
@@ -276,24 +295,67 @@ func (st *SpeedTest) createInstance(outbound types.Map) (*core.Instance, error) 
 	return instance, nil
 }
 
-// measureDelay 通过临时 xray 实例测速。
-// core.Dial 走完整代理链路（本地→节点→目标），单次尝试共享 timeout 预算。
-func (st *SpeedTest) measureDelay(instance *core.Instance) (int64, error) {
+// TestTargetsViaOutbound 经临时 xray 实例并发测多个目标网站延迟（不切换全局活动节点）。
+func (st *SpeedTest) TestTargetsViaOutbound(ctx context.Context, outbound types.Map, targetURLs []string) []Result {
+	results := make([]Result, len(targetURLs))
+	if outbound == nil || len(targetURLs) == 0 {
+		return results
+	}
+
+	instance, err := st.createInstance(outbound)
+	if err != nil {
+		for i := range results {
+			results[i] = *failResult(0, err.Error())
+		}
+		return results
+	}
+	defer closeInstance(instance)
+
+	sem := make(chan struct{}, min(len(targetURLs), 4))
+	var wg sync.WaitGroup
+	for i, u := range targetURLs {
+		if ctx.Err() != nil {
+			results[i] = *failResult(0, ctx.Err().Error())
+			continue
+		}
+		sem <- struct{}{}
+		wg.Add(1)
+		go func(idx int, targetURL string) {
+			defer func() { <-sem; wg.Done() }()
+			results[idx] = *safeMeasure(0, func() (int64, error) {
+				return st.measureTargetViaInstance(ctx, instance, targetURL)
+			})
+		}(i, u)
+	}
+	wg.Wait()
+	return results
+}
+
+func (st *SpeedTest) measureTargetViaInstance(ctx context.Context, instance *core.Instance, targetURL string) (int64, error) {
 	tr := &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+		DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
 			dest, err := xraynet.ParseDestination(fmt.Sprintf("%s:%s", network, addr))
 			if err != nil {
 				return nil, err
 			}
-			return core.Dial(ctx, instance, dest)
+			return core.Dial(dialCtx, instance, dest)
 		},
 	}
 	defer tr.CloseIdleConnections()
-	return st.measureWithClient(tr, st.cfg.Timeout(), st.getTargetURL())
+	if targetURL == "" {
+		targetURL = st.getTargetURL()
+	}
+	return st.measureWithClient(ctx, tr, st.cfg.Timeout(), targetURL)
+}
+
+// measureDelay 通过临时 xray 实例测速。
+// core.Dial 走完整代理链路（本地→节点→目标），单次尝试共享 timeout 预算。
+func (st *SpeedTest) measureDelay(ctx context.Context, instance *core.Instance) (int64, error) {
+	return st.measureTargetViaInstance(ctx, instance, st.getTargetURL())
 }
 
 // measureDelayViaProxy 通过主 xray 的 socks 端口测速（网站测速用）。
-func (st *SpeedTest) measureDelayViaProxy(socksPort int, targetURL string) (int64, error) {
+func (st *SpeedTest) measureDelayViaProxy(ctx context.Context, socksPort int, targetURL string) (int64, error) {
 	tr := &http.Transport{Proxy: http.ProxyURL(&url.URL{
 		Scheme: "socks5",
 		Host:   net.JoinHostPort("127.0.0.1", strconv.Itoa(socksPort)),
@@ -302,20 +364,23 @@ func (st *SpeedTest) measureDelayViaProxy(socksPort int, targetURL string) (int6
 	if targetURL == "" {
 		targetURL = st.getTargetURL()
 	}
-	return st.measureWithClient(tr, st.cfg.Timeout(), targetURL)
+	return st.measureWithClient(ctx, tr, st.cfg.Timeout(), targetURL)
 }
 
 // measureWithClient 对目标做两次请求取较小延迟（best-of-2，对齐 v2rayNG）：
 // 第一次冷连接吸收握手抖动，第二次复用 keep-alive 连接 ≈ 纯 RTT，结果稳定。
 // timeout 是单次尝试的预算；两次全失败才判失败。
-func (st *SpeedTest) measureWithClient(tr *http.Transport, timeout time.Duration, targetURL string) (int64, error) {
+func (st *SpeedTest) measureWithClient(ctx context.Context, tr *http.Transport, timeout time.Duration, targetURL string) (int64, error) {
 	client := &http.Client{Transport: tr, Timeout: timeout}
 
 	const attempts = 2
 	best := int64(-1)
 	var lastErr error
 	for i := 0; i < attempts; i++ {
-		req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, targetURL, nil)
+		if ctx.Err() != nil {
+			return -1, ctx.Err()
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 		if err != nil {
 			return -1, err
 		}

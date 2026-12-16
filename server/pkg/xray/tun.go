@@ -1,16 +1,36 @@
 package xray
 
 import (
+	"context"
 	"fmt"
+	"maps"
+	"os"
+	"os/exec"
+	"os/user"
+	"strconv"
+	"strings"
+	"time"
 
+	"v2ray-server/pkg/types"
 	"v2ray-server/pkg/utils"
 )
 
-// defaultTunInbound 返回默认的 TUN inbound 配置。
-// name: 固定 utun111，避免与系统 utun0-N 冲突（xray-core 要求 utunN 格式，N∈[10,1024]）。
-// autoSystemRoutingTable: 接管全部 IPv4/IPv6 流量，xray-core 用 protected routes 实现，不会路由环路。
-// mtu/gateway/dns 省略：使用 xray-core 默认值 (1500 / 169.254.10.1/30 / 无)。
-// 需要 xray-core 26.7.28+（支持 autoSystemRoutingTable）。
+// RuntimeOptions 控制从用户配置（config.json）生成实际运行配置（runtime-config.json / tun-config.json）。
+type RuntimeOptions struct {
+	EnableTun    bool
+	RoutingMode  string    // "rule" | "global" | "direct"
+	InitialProxy types.Map // 初始 proxy 出站；nil 时使用 blackhole 兜底
+}
+
+// TunPreflight 描述本机开启 TUN 模式的前置环境检测结果。
+type TunPreflight struct {
+	Ready       bool     `json:"ready"`
+	XrayVersion string   `json:"xray_version"`
+	SudoOK      bool     `json:"sudo_ok"`
+	Issues      []string `json:"issues"`
+	SetupHint   string   `json:"setup_hint,omitempty"`
+}
+
 func defaultTunInbound() map[string]any {
 	return map[string]any{
 		"tag":      "tun-in",
@@ -26,52 +46,128 @@ func defaultTunInbound() map[string]any {
 	}
 }
 
-// InjectTunInbound 读取 srcConfigPath 的 xray config，注入 tun inbound，写到 dstConfigPath。
-// 若已有 protocol=="tun" 的 inbound 则用默认 tun inbound 替换首个，并丢弃其余 tun inbound，
-// 否则追加到 inbounds 末尾。inbounds 缺失或非数组时视为空。
-func InjectTunInbound(srcConfigPath, dstConfigPath string) error {
+// PrepareRuntimeConfig 读取用户配置 srcConfigPath，按运行选项生成实际运行配置写到 dstConfigPath，
+// 不修改用户原始 config.json。
+func PrepareRuntimeConfig(srcConfigPath, dstConfigPath string, opts RuntimeOptions) error {
 	var cfg map[string]any
 	if err := utils.ReadJSON(srcConfigPath, &cfg); err != nil {
 		return fmt.Errorf("read source config: %w", err)
 	}
 
-	inbounds, _ := cfg["inbounds"].([]any) // 缺失/非数组视为空
-	tunInbound := defaultTunInbound()
+	if opts.EnableTun {
+		cfg["inbounds"] = injectTunInboundList(cfg["inbounds"])
+		logCfg, _ := cfg["log"].(map[string]any)
+		if logCfg == nil {
+			logCfg = map[string]any{}
+		}
+		logCfg["loglevel"] = "warning"
+		cfg["log"] = logCfg
+	}
 
+	proxyOut := types.Map{"protocol": "blackhole", "tag": proxyTag}
+	if opts.InitialProxy != nil {
+		proxyOut = maps.Clone(opts.InitialProxy)
+		proxyOut["tag"] = proxyTag
+	}
+	cfg["outbounds"] = append([]any{proxyOut}, dropStaticProxy(cfg["outbounds"])...)
+	cfg["routing"] = applyRoutingMode(cfg["routing"], opts.RoutingMode)
+
+	if err := utils.WriteJSON(dstConfigPath, cfg); err != nil {
+		return fmt.Errorf("write runtime config: %w", err)
+	}
+	return nil
+}
+
+func injectTunInboundList(v any) []any {
+	inbounds, _ := v.([]any)
+	tunInbound := defaultTunInbound()
 	newInbounds := make([]any, 0, len(inbounds)+1)
 	replaced := false
 	for _, ib := range inbounds {
-		ibMap, ok := ib.(map[string]any)
-		if !ok {
-			newInbounds = append(newInbounds, ib)
-			continue
-		}
-		if protocol, _ := ibMap["protocol"].(string); protocol == "tun" {
-			// 仅保留首个 tun inbound（替换为默认配置），后续 tun inbound 丢弃避免重复
-			if !replaced {
-				newInbounds = append(newInbounds, tunInbound)
-				replaced = true
+		if ibMap, ok := ib.(map[string]any); ok {
+			if protocol, _ := ibMap["protocol"].(string); protocol == "tun" {
+				if !replaced {
+					newInbounds = append(newInbounds, tunInbound)
+					replaced = true
+				}
+				continue
 			}
-			continue
 		}
 		newInbounds = append(newInbounds, ib)
 	}
 	if !replaced {
 		newInbounds = append(newInbounds, tunInbound)
 	}
-	cfg["inbounds"] = newInbounds
+	return newInbounds
+}
 
-	// TUN 接管全系统流量，info 级每连接数行、日均百 MB 级日志；降到 warning。
-	// 入库侧（container）也只取 warn/error，双层防护。
-	logCfg, _ := cfg["log"].(map[string]any)
-	if logCfg == nil {
-		logCfg = map[string]any{}
+func applyRoutingMode(v any, mode string) map[string]any {
+	switch mode {
+	case "global":
+		return map[string]any{
+			"domainStrategy": "AsIs",
+			"rules": []any{
+				map[string]any{"type": "field", "domain": []string{"geosite:private"}, "outboundTag": "direct"},
+				map[string]any{"type": "field", "ip": []string{"127.0.0.0/8", "::1/128", "fc00::/7", "fe80::/10", "geoip:private"}, "outboundTag": "direct"},
+				map[string]any{"type": "field", "network": "tcp,udp", "outboundTag": proxyTag},
+			},
+		}
+	case "direct":
+		return map[string]any{
+			"domainStrategy": "AsIs",
+			"rules": []any{
+				map[string]any{"type": "field", "network": "tcp,udp", "outboundTag": "direct"},
+			},
+		}
+	default:
+		return ensureProxyFallback(v)
 	}
-	logCfg["loglevel"] = "warning"
-	cfg["log"] = logCfg
+}
 
-	if err := utils.WriteJSON(dstConfigPath, cfg); err != nil {
-		return fmt.Errorf("write dst config: %w", err)
+// XrayVersion 返回 xray 二进制版本号（如 "26.7.28"），不可用或超时时返回空串。
+func XrayVersion(binary string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, binary, "version").Output()
+	if err != nil {
+		return ""
 	}
-	return nil
+	fields := strings.Fields(string(out))
+	if len(fields) >= 2 && strings.EqualFold(fields[0], "Xray") {
+		return fields[1]
+	}
+	if len(fields) > 0 {
+		return fields[0]
+	}
+	return ""
+}
+
+// CheckTunPreflight 探测本机是否满足 TUN 模式前置条件（xray 可执行 + 免密 sudo xray & /bin/kill）。
+func CheckTunPreflight(binary string) TunPreflight {
+	res := TunPreflight{Issues: []string{}}
+	xrayPath, err := exec.LookPath(binary)
+	if err != nil {
+		res.Issues = append(res.Issues, "未找到 xray 可执行文件")
+		return res
+	}
+	res.XrayVersion = XrayVersion(xrayPath)
+
+	xrayOK := exec.Command("sudo", "-n", xrayPath, "version").Run() == nil
+	killOK := exec.Command("sudo", "-n", "/bin/kill", "-0", strconv.Itoa(os.Getpid())).Run() == nil
+	res.SudoOK = xrayOK && killOK
+	if !res.SudoOK {
+		if !xrayOK {
+			res.Issues = append(res.Issues, "未配置免密 sudo 运行 xray")
+		}
+		if !killOK {
+			res.Issues = append(res.Issues, "未配置免密 sudo 运行 /bin/kill")
+		}
+		username := "your-user"
+		if u, err := user.Current(); err == nil && u.Username != "" {
+			username = u.Username
+		}
+		res.SetupHint = fmt.Sprintf(`echo "%s ALL=(root) NOPASSWD: %s, /bin/kill" | sudo tee /etc/sudoers.d/vxray && sudo chmod 0440 /etc/sudoers.d/vxray`, username, xrayPath)
+	}
+	res.Ready = len(res.Issues) == 0
+	return res
 }

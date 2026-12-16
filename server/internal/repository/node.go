@@ -70,7 +70,10 @@ func (r *NodeRepository) FindByIDs(ids []uint) ([]*model.Node, error) {
 
 func (r *NodeRepository) FindTopNodes(limit int) ([]*model.Node, error) {
 	var nodes []*model.Node
-	query := r.db.Where("latency >= ?", constants.LatencyMinValid).Order("latency ASC").Limit(limit)
+	query := r.db.Where("latency >= ?", constants.LatencyMinValid).Order("latency ASC").Order("id ASC")
+	if limit > 0 {
+		query = query.Limit(limit)
+	}
 	return nodes, query.Find(&nodes).Error
 }
 
@@ -95,7 +98,7 @@ func (r *NodeRepository) FindExistingIdentityKeys(nodes []*model.Node) (map[stri
 			args = append(args, ep.Address, ep.Port)
 		}
 		query := r.db.Model(&model.Node{}).
-			Select("address, port, protocol, raw_config, transport").
+			Select("address, port, protocol").
 			Where("(address, port) IN ("+strings.Join(placeholders, ",")+")", args...)
 
 		var existing []model.Node
@@ -138,12 +141,29 @@ type LatencyUpdate struct {
 	Latency int64
 }
 
-// BatchUpdateLatency 用单条 CASE WHEN 批量更新，避免 N 条单行 UPDATE。
+const latencyUpdateBatchSize = 200
+
+// BatchUpdateLatency 用单条 CASE WHEN 分批更新，避免 N 条单行 UPDATE，
+// 同时控制每批规模防止超出 SQLite 参数/表达式深度上限。
 func (r *NodeRepository) BatchUpdateLatency(updates []LatencyUpdate) error {
 	if len(updates) == 0 {
 		return nil
 	}
+	if len(updates) <= latencyUpdateBatchSize {
+		return batchUpdateLatencyChunk(r.db, updates)
+	}
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		for start := 0; start < len(updates); start += latencyUpdateBatchSize {
+			end := min(start+latencyUpdateBatchSize, len(updates))
+			if err := batchUpdateLatencyChunk(tx, updates[start:end]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
 
+func batchUpdateLatencyChunk(db *gorm.DB, updates []LatencyUpdate) error {
 	latencyCases := strings.Builder{}
 	rankCases := strings.Builder{}
 	ids := make([]uint, 0, len(updates))
@@ -157,7 +177,7 @@ func (r *NodeRepository) BatchUpdateLatency(updates []LatencyUpdate) error {
 		"UPDATE nodes SET latency = CASE id %sEND, latency_rank = CASE id %sEND WHERE id IN ?",
 		latencyCases.String(), rankCases.String(),
 	)
-	return r.db.Exec(sql, ids).Error
+	return db.Exec(sql, ids).Error
 }
 
 func (r *NodeRepository) Delete(id uint) error { return r.db.Delete(&model.Node{}, id).Error }

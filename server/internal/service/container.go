@@ -64,7 +64,7 @@ func Init(db *gorm.DB, cfg *config.State) (*Container, error) {
 			PidFile:  pidPath,
 			OnLog: func(level, line string) {
 				if level == constants.LevelWarn || level == constants.LevelError {
-					_ = logSvc.LogLevel(tag, level, line, nil)
+					logSvc.Emit(tag, level, line, nil)
 				}
 			},
 		})
@@ -76,20 +76,27 @@ func Init(db *gorm.DB, cfg *config.State) (*Container, error) {
 	rootMgr.CleanupStale(paths.TunConfigPath)
 	logSvc.TruncateFiles() // 残留进程已回收，清空上一次运行的日志文件
 
-	if err := xray.InjectAPIConfig(paths.XrayConfigPath, constants.XrayAPIPort); err != nil {
+	if err := xray.InjectAPIConfig(paths.XrayConfigPath, meta.APIPort); err != nil {
 		return nil, fmt.Errorf("inject xray api config: %w", err)
 	}
 
-	tunSvc := NewTunService(rootMgr, userMgr, cfg, logSvc)
-	xraySvc := NewXrayService(nodeRepo, cfg, logSvc, userMgr, tunSvc)
-	userMgr.SetCrashCallback(xraySvc.handleCrash)
-	rootMgr.SetCrashCallback(tunSvc.handleRootCrash)
-	tunSvc.SetRootStartedCallback(xraySvc.applyActiveOutbound)
-	nodeSvc := NewNodeService(xraySvc, nodeRepo, cfg, logSvc)
 	proxyMgr := proxy.NewManager(proxy.Options{
 		HTTPPort:  constants.ProxyHTTPPort,
 		SOCKSPort: constants.ProxySOCKSPort,
+		PortProvider: func() (int, int) {
+			ports, err := cfg.XrayPorts()
+			if err != nil || ports == nil {
+				return 0, 0
+			}
+			return ports.HTTPPort, ports.SOCKSPort
+		},
 	})
+	tunSvc := NewTunService(rootMgr, userMgr, proxyMgr, cfg, logSvc)
+	xraySvc := NewXrayService(nodeRepo, cfg, logSvc, userMgr, tunSvc)
+	userMgr.SetCrashCallback(xraySvc.handleCrash)
+	rootMgr.SetCrashCallback(tunSvc.handleRootCrash)
+	tunSvc.SetProxyOutboundProvider(xraySvc.ActiveOutbound)
+	nodeSvc := NewNodeService(xraySvc, nodeRepo, cfg, logSvc)
 	geoMgr := geo.NewManager(geoConfig{cfg: cfg})
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -108,11 +115,11 @@ func Init(db *gorm.DB, cfg *config.State) (*Container, error) {
 
 	go func() {
 		if err := xraySvc.Start(); err != nil {
-			_ = logSvc.Error(constants.TagXray, "vxray 启动时自动启动 xray 失败", map[string]any{"error": err.Error()})
+			logSvc.Error(constants.TagXray, "vxray 启动时自动启动 xray 失败", map[string]any{"error": err.Error()})
 		}
 	}()
 
-	_ = logSvc.Info(constants.TagApp, "vxray 已启动", map[string]any{"home": cfg.SystemMeta().Home})
+	logSvc.Info(constants.TagApp, "vxray 已启动", map[string]any{"home": cfg.SystemMeta().Home})
 
 	return c, nil
 }
@@ -124,18 +131,18 @@ func (c *Container) EnsureGeoFiles() {
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
-				_ = c.Log.Error(constants.TagGeo, "Geo 下载 panic", map[string]any{"error": fmt.Sprintf("%v", r)})
+				c.Log.Error(constants.TagGeo, "Geo 下载 panic", map[string]any{"error": fmt.Sprintf("%v", r)})
 			}
 		}()
-		_ = c.Log.Info(constants.TagGeo, "Geo 文件不存在，开始异步下载", nil)
+		c.Log.Info(constants.TagGeo, "Geo 文件不存在，开始异步下载", nil)
 		if err := c.Geo.DownloadAll(c.ctx); err != nil {
 			if errors.Is(err, context.Canceled) {
 				return
 			}
-			_ = c.Log.Error(constants.TagGeo, "Geo 文件下载失败", map[string]any{"error": err.Error()})
+			c.Log.Error(constants.TagGeo, "Geo 文件下载失败", map[string]any{"error": err.Error()})
 			return
 		}
-		_ = c.Log.Info(constants.TagGeo, "Geo 文件下载完成", nil)
+		c.Log.Info(constants.TagGeo, "Geo 文件下载完成", nil)
 	}()
 }
 
@@ -158,9 +165,12 @@ func (c *Container) Close() error {
 		c.Tun.Shutdown()
 	}
 
-	if err := c.Xray.Stop(); err != nil {
+	err := c.Xray.Stop()
+	if c.Log != nil {
+		c.Log.Close()
+	}
+	if err != nil {
 		return fmt.Errorf("stop xray: %w", err)
 	}
-
 	return nil
 }

@@ -9,11 +9,11 @@
         <IconButton tooltip="恢复默认配置" :size="ICON_BUTTON_SIZE_SM" tone="muted" @click="handleResetDefault"><RefreshLeft /></IconButton>
         <IconButton tooltip="回滚到已保存版本" :size="ICON_BUTTON_SIZE_SM" tone="muted" @click="handleRevert"><Back /></IconButton>
         <span class="action-divider"></span>
-        <IconButton tooltip="保存配置" :size="ICON_BUTTON_SIZE_SM" tone="primary" :working="xrayConfigStore.loading" :disabled="xrayConfigStore.loading" @click="save"><Check /></IconButton>
+        <IconButton tooltip="保存配置 (⌘/Ctrl+S)" :size="ICON_BUTTON_SIZE_SM" tone="primary" :working="xrayConfigStore.loading" :disabled="xrayConfigStore.loading || !!jsonError" @click="save"><Check /></IconButton>
       </div>
     </div>
     <div v-if="jsonError" class="editor-error-bar">⚠ {{ jsonError }}</div>
-    <div ref="editorRef" class="codemirror-host"></div>
+    <div ref="editorRef" class="codemirror-host" @keydown.meta.s.prevent="save" @keydown.ctrl.s.prevent="save"></div>
   </AppDialog>
 </template>
 
@@ -35,7 +35,6 @@ const props = defineProps<{ modelValue: boolean }>()
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
   save: []
-  saved: []
 }>()
 
 const xrayConfigStore = useXrayConfigStore()
@@ -137,7 +136,6 @@ function handleRevert() {
 async function save() {
   if (!validateContent(xrayConfigStore.xrayConfigText)) return
   emit('save')
-  emit('saved')
 }
 
 watch(

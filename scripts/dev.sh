@@ -9,6 +9,7 @@ DEBUG_BINARY="$OUTPUT_DIR/vxray-dev"
 DEV_HOME="$HOME/.vxray-dev"
 LOG_DIR="$DEV_HOME/logs"
 DEBUG_PORT="10888"
+DEBUG_API_PORT="12890"
 
 PID_FILE="$DEV_HOME/vxray-dev.pid"
 LOG_FILE="$LOG_DIR/vxray-dev.log"
@@ -45,6 +46,7 @@ start_debug() {
   VXRAY_HOME="$DEV_HOME" \
   VXRAY_WEB_ROOT="$WEB_DIR/dist" \
   VXRAY_SERVER_PORT="$DEBUG_PORT" \
+  VXRAY_XRAY_API_PORT="$DEBUG_API_PORT" \
   nohup "$DEBUG_BINARY" > "$LOG_FILE" 2>&1 & echo $! > "$PID_FILE"
 
   echo "Started vxray-dev (PID: $(cat "$PID_FILE"))"

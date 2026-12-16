@@ -7,7 +7,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 )
 
 type ProxySettings struct {
@@ -17,54 +17,110 @@ type ProxySettings struct {
 }
 
 type Options struct {
-	HTTPPort  int
-	SOCKSPort int
+	HTTPPort     int
+	SOCKSPort    int
+	PortProvider func() (httpPort, socksPort int)
 }
 
 type Manager struct {
-	mu       sync.RWMutex
-	enabled  bool
-	settings ProxySettings
+	enabled      atomic.Bool
+	defaults     ProxySettings
+	portProvider func() (int, int)
 }
 
 func NewManager(opts Options) *Manager {
-	return &Manager{
-		settings: ProxySettings{
+	m := &Manager{
+		defaults: ProxySettings{
 			Host:      "127.0.0.1",
 			HTTPPort:  opts.HTTPPort,
 			SOCKSPort: opts.SOCKSPort,
 		},
+		portProvider: opts.PortProvider,
 	}
+	if runtime.GOOS == "darwin" {
+		m.enabled.Store(m.detectMacOSProxy())
+	}
+	return m
+}
+
+func (m *Manager) currentSettings() ProxySettings {
+	s := m.defaults
+	if m.portProvider != nil {
+		httpPort, socksPort := m.portProvider()
+		if httpPort > 0 {
+			s.HTTPPort = httpPort
+		}
+		if socksPort > 0 {
+			s.SOCKSPort = socksPort
+		}
+	}
+	return s
 }
 
 func (m *Manager) IsEnabled() bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.enabled
+	return m.enabled.Load()
 }
 
 func (m *Manager) Toggle(enable bool) (string, error) {
-	switch runtime.GOOS {
-	case "darwin":
-		m.mu.RLock()
-		settings := m.settings
-		m.mu.RUnlock()
-
-		if err := m.setMacOSProxy(settings, enable); err != nil {
-			return "", err
-		}
-
-		m.mu.Lock()
-		m.enabled = enable
-		m.mu.Unlock()
-
-		if enable {
-			return "system proxy enabled", nil
-		}
-		return "system proxy disabled", nil
-	default:
+	if runtime.GOOS != "darwin" {
 		return "", fmt.Errorf("system proxy only supported on macOS")
 	}
+
+	settings := m.currentSettings()
+	if enable && settings.HTTPPort <= 0 && settings.SOCKSPort <= 0 {
+		return "", fmt.Errorf("no http or socks inbound port configured in xray")
+	}
+	if err := m.setMacOSProxy(settings, enable); err != nil {
+		return "", err
+	}
+
+	m.enabled.Store(enable)
+	if enable {
+		return "system proxy enabled", nil
+	}
+	return "system proxy disabled", nil
+}
+
+func (m *Manager) detectMacOSProxy() bool {
+	services, err := m.getNetworkServices()
+	if err != nil {
+		return false
+	}
+	s := m.currentSettings()
+	for _, svc := range services {
+		if s.HTTPPort > 0 && isServiceProxyActive("getwebproxy", svc, s.Host, s.HTTPPort) {
+			return true
+		}
+		if s.SOCKSPort > 0 && isServiceProxyActive("getsocksfirewallproxy", svc, s.Host, s.SOCKSPort) {
+			return true
+		}
+	}
+	return false
+}
+
+func isServiceProxyActive(subcmd, service, host string, port int) bool {
+	out, err := exec.Command("networksetup", "-"+subcmd, service).Output()
+	if err != nil {
+		return false
+	}
+	var enabled, matchHost, matchPort bool
+	portStr := strconv.Itoa(port)
+	for _, line := range strings.Split(string(out), "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		switch k {
+		case "Enabled":
+			enabled = strings.EqualFold(v, "Yes")
+		case "Server":
+			matchHost = v == host
+		case "Port":
+			matchPort = v == portStr
+		}
+	}
+	return enabled && matchHost && matchPort
 }
 
 func (m *Manager) setMacOSProxy(settings ProxySettings, enable bool) error {
@@ -73,23 +129,30 @@ func (m *Manager) setMacOSProxy(settings ProxySettings, enable bool) error {
 		return err
 	}
 
-	state := "off"
-	if enable {
-		state = "on"
-	}
-
+	enableHTTP := enable && settings.HTTPPort > 0
+	enableSOCKS := enable && settings.SOCKSPort > 0
 	var errs []error
 	for _, s := range services {
-		if enable {
-			runProxyCmd(&errs, "setwebproxy", s, settings.Host, strconv.Itoa(settings.HTTPPort))
-			runProxyCmd(&errs, "setsecurewebproxy", s, settings.Host, strconv.Itoa(settings.HTTPPort))
-			runProxyCmd(&errs, "setsocksfirewallproxy", s, settings.Host, strconv.Itoa(settings.SOCKSPort))
+		if enableHTTP {
+			p := strconv.Itoa(settings.HTTPPort)
+			runProxyCmd(&errs, "-setwebproxy", s, settings.Host, p)
+			runProxyCmd(&errs, "-setsecurewebproxy", s, settings.Host, p)
 		}
-		runProxyCmd(&errs, "setwebproxystate", s, state)
-		runProxyCmd(&errs, "setsecurewebproxystate", s, state)
-		runProxyCmd(&errs, "setsocksfirewallproxystate", s, state)
+		if enableSOCKS {
+			runProxyCmd(&errs, "-setsocksfirewallproxy", s, settings.Host, strconv.Itoa(settings.SOCKSPort))
+		}
+		runProxyCmd(&errs, "-setwebproxystate", s, onOff(enableHTTP))
+		runProxyCmd(&errs, "-setsecurewebproxystate", s, onOff(enableHTTP))
+		runProxyCmd(&errs, "-setsocksfirewallproxystate", s, onOff(enableSOCKS))
 	}
 	return errors.Join(errs...)
+}
+
+func onOff(on bool) string {
+	if on {
+		return "on"
+	}
+	return "off"
 }
 
 func runProxyCmd(errs *[]error, args ...string) {
@@ -106,6 +169,7 @@ func (m *Manager) getNetworkServices() ([]string, error) {
 
 	var services []string
 	for i, line := range strings.Split(string(output), "\n") {
+		line = strings.TrimSpace(line)
 		if i > 0 && line != "" && !strings.HasPrefix(line, "*") {
 			services = append(services, line)
 		}

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -57,13 +58,14 @@ type ProtocolOption struct {
 }
 
 type NodeService struct {
-	repo      *repository.NodeRepository
-	speedTest *speedtest.SpeedTest
-	xraySvc   *XrayService
-	cfg       *config.State
-	speedLog  *TaggedLogger
-	speedMu   sync.Mutex
-	speedBus  *ProgressBus
+	repo        *repository.NodeRepository
+	speedTest   *speedtest.SpeedTest
+	xraySvc     *XrayService
+	cfg         *config.State
+	speedLog    *TaggedLogger
+	speedMu     sync.Mutex
+	speedBus    *ProgressBus
+	speedCancel context.CancelFunc
 }
 
 const progressChanBuffer = 100
@@ -100,10 +102,6 @@ func (s *NodeService) List(filter model.NodeFilter) ([]*model.Node, string, erro
 	return s.repo.FindByFilter(filter)
 }
 
-func (s *NodeService) Get(id uint) (*model.Node, error) {
-	return s.repo.FindByID(id)
-}
-
 func (s *NodeService) StartSpeedTestJob(selection NodeSpeedTestSelection) (*NodeSpeedTestStatus, error) {
 	s.speedMu.Lock()
 	if s.speedBus != nil && s.speedBus.IsRunning() {
@@ -112,6 +110,7 @@ func (s *NodeService) StartSpeedTestJob(selection NodeSpeedTestSelection) (*Node
 		return status, ErrNodeSpeedTestRunning
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
 	bus := NewProgressBus()
 	bus.Start()
 	bus.Publish(OperationProgress{
@@ -121,11 +120,25 @@ func (s *NodeService) StartSpeedTestJob(selection NodeSpeedTestSelection) (*Node
 		Message: "准备节点测速",
 	}, false)
 	s.speedBus = bus
+	s.speedCancel = cancel
 	status := s.speedTestStatus()
 	s.speedMu.Unlock()
 
-	go s.runSpeedTestJob(selection, bus)
+	go s.runSpeedTestJob(ctx, cancel, selection, bus)
 	return status, nil
+}
+
+// CancelSpeedTest 取消当前进行中的节点测速任务，返回是否确实有任务被取消。
+func (s *NodeService) CancelSpeedTest() bool {
+	s.speedMu.Lock()
+	cancel := s.speedCancel
+	running := s.speedBus != nil && s.speedBus.IsRunning()
+	s.speedMu.Unlock()
+	if running && cancel != nil {
+		cancel()
+		return true
+	}
+	return false
 }
 
 func (s *NodeService) SpeedTestStatus() *NodeSpeedTestStatus {
@@ -165,9 +178,15 @@ func (s *NodeService) SubscribeSpeedTestProgress() (<-chan OperationProgress, fu
 	return bus.Subscribe()
 }
 
-func (s *NodeService) runSpeedTestJob(selection NodeSpeedTestSelection, bus *ProgressBus) {
+func (s *NodeService) runSpeedTestJob(ctx context.Context, cancel context.CancelFunc, selection NodeSpeedTestSelection, bus *ProgressBus) {
 	start := time.Now()
 	defer func() {
+		cancel()
+		s.speedMu.Lock()
+		if s.speedBus == bus {
+			s.speedCancel = nil
+		}
+		s.speedMu.Unlock()
 		if r := recover(); r != nil {
 			message := fmt.Sprintf("节点测速异常: %v", r)
 			s.speedLog.Error("节点测速异常", map[string]any{"error": message})
@@ -227,11 +246,18 @@ func (s *NodeService) runSpeedTestJob(selection NodeSpeedTestSelection, bus *Pro
 	writer := newSpeedResultWriter(s.repo, s.speedLog)
 	defer writer.stopAndWait() // 兜底 panic 路径：完成末次落库
 
-	wrappedChan := s.createJobProgressWrapper(bus)
-	s.speedTest.TestNodes(toSpeedNodes(nodes), wrappedChan, writer.add)
+	wrappedChan := s.createJobProgressWrapper(ctx, bus)
+	s.speedTest.TestNodes(ctx, toSpeedNodes(nodes), wrappedChan, writer.add)
 
 	writer.stopAndWait()
 	success, failed := writer.stats()
+	if ctx.Err() != nil {
+		s.speedLog.Info("节点测速已取消", map[string]any{
+			"total": len(nodes), "by": by, "success": success, "failed": failed,
+			"duration_ms": time.Since(start).Milliseconds(),
+		})
+		return
+	}
 	logComplete(len(nodes), success, failed)
 }
 
@@ -339,14 +365,21 @@ func uniqueUintIDs(ids []uint) []uint {
 	return result
 }
 
-func (s *NodeService) createJobProgressWrapper(bus *ProgressBus) chan speedtest.Progress {
+func (s *NodeService) createJobProgressWrapper(ctx context.Context, bus *ProgressBus) chan speedtest.Progress {
 	wrappedChan := make(chan speedtest.Progress, progressChanBuffer)
 	go func() {
 		defer func() {
-			// 正常结束：标记总线为终止状态，防止前端刷新后误判为“测速任务恢复中”
-			if last := bus.Last(); last != nil {
-				bus.Publish(*last, true)
+			last := bus.Last()
+			if last == nil {
+				return
 			}
+			final := *last
+			if ctx.Err() != nil {
+				final.Status = "cancelled"
+				final.Stage = "cancelled"
+				final.Message = "节点测速已取消"
+			}
+			bus.Publish(final, true)
 		}()
 
 		for p := range wrappedChan {
@@ -375,26 +408,32 @@ func formatOptionalTime(value time.Time) string {
 	return value.Format(time.RFC3339)
 }
 
+func ToNodeInfo(node *model.Node) *NodeInfo {
+	if node == nil {
+		return nil
+	}
+	return &NodeInfo{
+		ID:             node.ID,
+		SubscriptionID: node.SubscriptionID,
+		Name:           node.Name,
+		Protocol:       node.Protocol,
+		ProtocolLabel:  types.ProtocolLabel(node.Protocol),
+		Address:        node.Address,
+		Port:           node.Port,
+		RawURL:         node.RawURL,
+		Transport:      node.Transport,
+		Latency:        node.Latency,
+		CreatedAt:      node.CreatedAt,
+		UpdatedAt:      node.UpdatedAt,
+	}
+}
+
 func ToNodeInfos(nodes []*model.Node) []NodeInfo {
 	infos := make([]NodeInfo, 0, len(nodes))
 	for _, node := range nodes {
-		if node == nil {
-			continue
+		if info := ToNodeInfo(node); info != nil {
+			infos = append(infos, *info)
 		}
-		infos = append(infos, NodeInfo{
-			ID:             node.ID,
-			SubscriptionID: node.SubscriptionID,
-			Name:           node.Name,
-			Protocol:       node.Protocol,
-			ProtocolLabel:  types.ProtocolLabel(node.Protocol),
-			Address:        node.Address,
-			Port:           node.Port,
-			RawURL:         node.RawURL,
-			Transport:      node.Transport,
-			Latency:        node.Latency,
-			CreatedAt:      node.CreatedAt,
-			UpdatedAt:      node.UpdatedAt,
-		})
 	}
 	return infos
 }
@@ -455,7 +494,7 @@ func toSpeedNodes(nodes []*model.Node) []speedtest.Node {
 	speedNodes := make([]speedtest.Node, len(nodes))
 	for i, n := range nodes {
 		var tlsHost string
-		if tlsCfg := n.Transport.TLS; n.Transport.Security == "tls" && tlsCfg != nil {
+		if tlsCfg := n.Transport.TLS; n.Transport.Security == types.SecurityTLS && tlsCfg != nil {
 			tlsHost = tlsCfg.ServerName
 		}
 		speedNodes[i] = speedtest.Node{

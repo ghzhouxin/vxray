@@ -1,6 +1,8 @@
 package api
 
 import (
+	"strings"
+
 	"v2ray-server/internal/dto"
 	"v2ray-server/internal/model"
 	"v2ray-server/internal/service"
@@ -19,27 +21,32 @@ func (h *LogHandler) List(c *gin.Context) {
 		return
 	}
 
-	filter := model.LogFilter{
-		Level:     req.Level,
-		Tag:       req.Tag,
-		Keyword:   req.Keyword,
-		Limit:     req.Limit,
-		Cursor:    req.Cursor,
-		StartTime: parseOptionalTime(req.StartTime),
-		EndTime:   parseOptionalTime(req.EndTime),
+	var tags []string
+	if req.Tags != "" {
+		for _, part := range strings.Split(req.Tags, ",") {
+			if t := strings.TrimSpace(part); t != "" {
+				tags = append(tags, t)
+			}
+		}
 	}
 
-	logs, nextCursor, err := h.services.Log.List(filter)
+	filter := model.LogFilter{
+		Level:    req.Level,
+		Tags:     tags,
+		Keyword:  req.Keyword,
+		Limit:    req.Limit,
+		BeforeID: req.BeforeID,
+	}
+
+	logs, nextBeforeID, err := h.services.Log.List(filter)
 	if handleError(c, err) {
 		return
 	}
 
 	response.Success(c, dto.LogListResponse{
-		Items:      toLogDTOs(logs),
-		Tags:       h.services.Log.GetTags(),
-		Levels:     h.services.Log.GetLevels(),
-		NextCursor: nextCursor,
-		HasMore:    nextCursor != "",
+		Items:        toLogDTOs(logs),
+		NextBeforeID: nextBeforeID,
+		HasMore:      nextBeforeID > 0,
 	})
 }
 

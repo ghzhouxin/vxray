@@ -3,7 +3,6 @@ package api
 import (
 	"v2ray-server/internal/constants"
 	"v2ray-server/internal/dto"
-	"v2ray-server/internal/model"
 	"v2ray-server/internal/service"
 	"v2ray-server/pkg/response"
 
@@ -29,17 +28,9 @@ func (h *ConsoleHandler) Get(c *gin.Context) {
 		return
 	}
 
-	logs, nextCursor, err := h.services.Log.List(model.LogFilter{Limit: constants.DefaultLogPageSize})
-	if handleError(c, err) {
-		return
-	}
-
-	tags := h.services.Log.GetTags()
-	levels := h.services.Log.GetLevels()
-
 	ports, err := h.services.Xray.XrayPorts()
 	if err != nil {
-		_ = h.services.Log.Error(constants.TagXray, "获取 Xray 端口失败", map[string]any{"error": err.Error()})
+		h.services.Log.Error(constants.TagXray, "获取 Xray 端口失败", map[string]any{"error": err.Error()})
 	}
 	proxy := dto.ProxyDTO{Enabled: h.services.Proxy.IsEnabled()}
 	if ports != nil {
@@ -49,13 +40,14 @@ func (h *ConsoleHandler) Get(c *gin.Context) {
 
 	tunState := h.services.Tun.Status()
 	runtime := dto.ConsoleRuntimeDTO{
-		Running:    h.services.Xray.Status(),
-		TunEnabled: tunState == service.TunEnabled,
-		TunState:   tunState.String(),
-		Proxy:      proxy,
-	}
-	if node := h.services.Xray.GetActiveNode(); node != nil {
-		runtime.CurrentNode = toNodeInfo(node)
+		Running:     h.services.Xray.Status(),
+		TunEnabled:  tunState == service.TunEnabled,
+		TunState:    tunState.String(),
+		RoutingMode: h.services.Xray.RoutingMode(),
+		XrayVersion: h.services.Xray.Version(),
+		Traffic:     h.services.Xray.Traffic(),
+		Proxy:       proxy,
+		CurrentNode: service.ToNodeInfo(h.services.Xray.GetActiveNode()),
 	}
 
 	response.Success(c, dto.ConsoleSnapshot{
@@ -63,12 +55,5 @@ func (h *ConsoleHandler) Get(c *gin.Context) {
 		Runtime:       runtime,
 		Subscriptions: toSubscriptionDTOs(subscriptions),
 		Protocols:     protocols,
-		Logs: dto.ConsoleLogsDTO{
-			Items:      toLogDTOs(logs),
-			Tags:       tags,
-			Levels:     levels,
-			NextCursor: nextCursor,
-			HasMore:    nextCursor != "",
-		},
 	})
 }

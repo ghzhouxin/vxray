@@ -30,17 +30,6 @@ func (s *State) WriteXrayConfig(cfg any) error {
 	return nil
 }
 
-func (s *State) UpdateXrayConfig(updater func(map[string]any) error) error {
-	cfg, err := s.ReadXrayConfig()
-	if err != nil {
-		return err
-	}
-	if err := updater(cfg); err != nil {
-		return err
-	}
-	return s.WriteXrayConfig(cfg)
-}
-
 func (s *State) XrayConfigContent() (string, error) {
 	data, err := os.ReadFile(s.SystemMeta().Paths.XrayConfigPath)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -112,6 +101,35 @@ func (s *State) XrayPorts() (*XrayPorts, error) {
 		}
 	}
 	return ports, nil
+}
+
+const (
+	RoutingModeRule   = "rule"
+	RoutingModeGlobal = "global"
+	RoutingModeDirect = "direct"
+)
+
+func IsValidRoutingMode(mode string) bool {
+	return mode == RoutingModeRule || mode == RoutingModeGlobal || mode == RoutingModeDirect
+}
+
+func (s *State) RoutingMode() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.routingMode == "" {
+		return RoutingModeRule
+	}
+	return s.routingMode
+}
+
+func (s *State) SetRoutingMode(mode string) error {
+	if !IsValidRoutingMode(mode) {
+		return fmt.Errorf("invalid routing mode: %s", mode)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.routingMode = mode
+	return s.store.Set("routing_mode", mode)
 }
 
 func (s *State) ActiveNodeID() uint {

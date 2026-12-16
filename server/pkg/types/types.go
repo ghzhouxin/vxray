@@ -1,7 +1,6 @@
 package types
 
 import (
-	"bytes"
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
@@ -40,26 +39,14 @@ type ParsedNode struct {
 	Transport Transport
 }
 
+// IdentityKey 按服务端点去重：address:port:protocol。不含凭据（uuid/password），
+// 否则同一服务器多账号会被误判为不同节点。
+func IdentityKey(address string, port int, protocol string) string {
+	return address + ":" + strconv.Itoa(port) + ":" + protocol
+}
+
 func (n *ParsedNode) IdentityKey() string {
-	var buf bytes.Buffer
-	buf.WriteString(n.Address)
-	buf.WriteByte(':')
-	buf.WriteString(strconv.Itoa(n.Port))
-	buf.WriteByte(':')
-
-	if n.RawConfig != nil {
-		if uuid, ok := n.RawConfig["uuid"].(string); ok && uuid != "" {
-			buf.WriteString(uuid)
-		} else if pwd, ok := n.RawConfig["password"].(string); ok && pwd != "" {
-			buf.WriteString(pwd)
-		} else {
-			buf.WriteString(n.Protocol)
-		}
-	} else {
-		buf.WriteString(n.Protocol)
-	}
-
-	return buf.String()
+	return IdentityKey(n.Address, n.Port, n.Protocol)
 }
 
 const (
@@ -76,7 +63,7 @@ const (
 	NetworkGRPC        = "grpc"
 	NetworkHTTPUpgrade = "httpupgrade"
 	NetworkXHTTP       = "xhttp"
-	NetworkRaw         = "raw" // xray-core v25+ alias for tcp
+	NetworkRaw         = "raw" // xray-core v25+ 中 tcp 的别名
 	SecurityTLS        = "tls"
 	SecurityReality    = "reality"
 )

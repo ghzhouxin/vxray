@@ -9,13 +9,17 @@ export function useAutoRefresh(
   const timer = ref<ReturnType<typeof setInterval> | null>(null)
   const isRunning = ref(false)
   let wasRunning = false
+  let inFlight = false
 
-  function run() {
+  async function run() {
+    if (inFlight) return
+    inFlight = true
     try {
-      const result = fn()
-      if (result instanceof Promise) result.catch(e => { onError?.(e) })
+      await fn()
     } catch (e) {
       onError?.(e)
+    } finally {
+      inFlight = false
     }
   }
 

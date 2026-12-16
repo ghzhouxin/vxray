@@ -1,7 +1,7 @@
-import type { LogListResponse } from './logs'
 import type { Node, ProtocolOption } from './node'
 import type { Subscription } from './subscription'
 import type { TunStatusState } from './tun'
+import type { RoutingMode, TrafficStats } from './xray'
 
 export interface RefreshContext {
   refreshConsole: () => Promise<void>
@@ -19,6 +19,9 @@ export interface ConsoleSnapshot {
     running: boolean
     tun_enabled: boolean
     tun_state: TunStatusState
+    routing_mode: RoutingMode
+    xray_version?: string
+    traffic?: TrafficStats
     proxy: {
       enabled: boolean
       http_port: number
@@ -28,5 +31,4 @@ export interface ConsoleSnapshot {
   }
   subscriptions: Subscription[]
   protocols: ProtocolOption[]
-  logs: LogListResponse
 }

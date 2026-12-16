@@ -35,3 +35,7 @@ func (h *TunHandler) Status(c *gin.Context) {
 		State:   state.String(),
 	})
 }
+
+func (h *TunHandler) Preflight(c *gin.Context) {
+	response.Success(c, h.services.Tun.Preflight())
+}

@@ -19,9 +19,13 @@ export const useProxyStore = defineStore('proxy', () => {
     }
   }
 
+  function applyRuntimeStatus(enabled: boolean) {
+    systemProxyEnabled.value = enabled
+  }
+
   function applyConsoleSnapshot(snapshot: ConsoleSnapshot) {
     systemProxyEnabled.value = snapshot.runtime.proxy.enabled
   }
 
-  return { systemProxyEnabled, loading, toggleProxy, applyConsoleSnapshot }
+  return { systemProxyEnabled, loading, toggleProxy, applyRuntimeStatus, applyConsoleSnapshot }
 })

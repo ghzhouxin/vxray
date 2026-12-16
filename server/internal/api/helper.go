@@ -1,16 +1,22 @@
 package api
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
+	"net/http"
 	"strconv"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"v2ray-server/internal/constants"
 	"v2ray-server/internal/model"
+	"v2ray-server/internal/service"
 	"v2ray-server/pkg/response"
 )
+
+const ctxLogServiceKey = "vxray.log_service"
 
 func parseUintParam(c *gin.Context, key string) (uint, bool) {
 	id, err := strconv.ParseUint(c.Param(key), 10, 32)
@@ -39,12 +45,36 @@ func handleError(c *gin.Context, err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		response.NotFound(c, "resource not found")
-		return true
+	var syntaxErr *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	switch {
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		response.NotFound(c, "资源不存在")
+	case errors.Is(err, service.ErrTunBusy):
+		response.Conflict(c, "TUN 模式正在切换中，请稍候", nil)
+	case errors.Is(err, service.ErrNodeSpeedTestRunning):
+		response.Conflict(c, "已有节点测速任务执行中", nil)
+	case errors.Is(err, service.ErrWebsiteSpeedTestRunning):
+		response.Conflict(c, "网站测速进行中", nil)
+	case errors.Is(err, service.ErrSubscriptionRefreshRunning):
+		response.Conflict(c, "已有订阅更新任务执行中", nil)
+	case errors.As(err, &syntaxErr), errors.As(err, &typeErr):
+		response.BadRequest(c, "JSON 格式错误: "+err.Error())
+	default:
+		if v, exists := c.Get(ctxLogServiceKey); exists {
+			if logSvc, ok := v.(*service.LogService); ok && logSvc != nil {
+				logSvc.Error(constants.TagApp, fmt.Sprintf("API 内部错误: %s %s", c.Request.Method, c.Request.URL.Path), map[string]any{
+					"method": c.Request.Method,
+					"path":   c.Request.URL.Path,
+					"error":  err.Error(),
+				})
+				response.InternalError(c, err.Error())
+				return true
+			}
+		}
+		log.Printf("api: internal error: %v", err)
+		response.InternalError(c, err.Error())
 	}
-	log.Printf("api: internal error: %v", err)
-	response.InternalError(c, "internal error")
 	return true
 }
 
@@ -74,13 +104,34 @@ func buildNodeFilter(c *gin.Context) model.NodeFilter {
 	}
 }
 
-func parseOptionalTime(s string) *time.Time {
-	if s == "" {
-		return nil
+func initSSE(c *gin.Context) {
+	c.Writer.Header().Set("Content-Type", "text/event-stream")
+	c.Writer.Header().Set("Cache-Control", "no-cache")
+	c.Writer.Header().Set("Connection", "keep-alive")
+	c.Writer.WriteHeader(http.StatusOK)
+	c.Writer.Flush()
+}
+
+func streamProgressSSE(c *gin.Context, ch <-chan service.OperationProgress) {
+	initSSE(c)
+
+	ctx := c.Request.Context()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case progress, ok := <-ch:
+			if !ok {
+				return
+			}
+			data, err := json.Marshal(progress)
+			if err != nil {
+				continue
+			}
+			if _, err := fmt.Fprintf(c.Writer, "data: %s\n\n", data); err != nil {
+				return
+			}
+			c.Writer.Flush()
+		}
 	}
-	t, err := time.Parse(time.RFC3339, s)
-	if err != nil {
-		return nil
-	}
-	return &t
 }

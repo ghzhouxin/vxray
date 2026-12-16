@@ -27,6 +27,7 @@ type ProgressBus struct {
 	subscribers map[chan OperationProgress]struct{}
 	last        *OperationProgress
 	running     bool
+	closed      bool
 	startedAt   time.Time
 	finishedAt  time.Time
 }
@@ -36,17 +37,23 @@ func NewProgressBus() *ProgressBus {
 }
 
 // Subscribe 注册订阅者，返回 channel 和取消订阅函数。
-// 如果已有最后状态，会立即发送一次。
+//
+// 锁内完成首帧写入与终态判定，避免两类并发事故：
+//  1. 解锁后再向 ch 写入，期间 Publish(terminal=true) 抢先 close(ch) 触发 panic；
+//  2. 任务已终结后才订阅，ch 被加入 subscribers 后永远等不到 close，SSE 协程泄漏。
 func (b *ProgressBus) Subscribe() (<-chan OperationProgress, func()) {
 	ch := make(chan OperationProgress, 100)
 	b.mu.Lock()
-	b.subscribers[ch] = struct{}{}
-	last := b.last
-	b.mu.Unlock()
-
-	if last != nil {
-		ch <- *last
+	if b.last != nil {
+		ch <- *b.last
 	}
+	if b.closed {
+		close(ch)
+		b.mu.Unlock()
+		return ch, func() {}
+	}
+	b.subscribers[ch] = struct{}{}
+	b.mu.Unlock()
 
 	return ch, func() {
 		b.mu.Lock()
@@ -55,26 +62,25 @@ func (b *ProgressBus) Subscribe() (<-chan OperationProgress, func()) {
 	}
 }
 
-// Publish 向所有订阅者推送进度。terminal=true 时关闭所有 channel 并清空订阅者。
+// Publish 向所有订阅者推送进度。terminal=true 时关闭所有 channel 并清空订阅者（幂等）。
+// 所有订阅 channel 均带缓冲且采用非阻塞 select 发送，在锁内完成推送与关闭不会阻塞，
+// 同时彻底消除 Subscribe/Publish 之间的 close 竞态。
 func (b *ProgressBus) Publish(p OperationProgress, terminal bool) {
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return
+	}
+
 	copied := p
 	b.last = &copied
 	if terminal {
 		b.running = false
+		b.closed = true
 		b.finishedAt = time.Now()
 	}
 
-	subscribers := make([]chan OperationProgress, 0, len(b.subscribers))
 	for ch := range b.subscribers {
-		subscribers = append(subscribers, ch)
-	}
-	if terminal {
-		b.subscribers = make(map[chan OperationProgress]struct{})
-	}
-	b.mu.Unlock()
-
-	for _, ch := range subscribers {
 		select {
 		case ch <- p:
 		default:
@@ -83,12 +89,16 @@ func (b *ProgressBus) Publish(p OperationProgress, terminal bool) {
 			close(ch)
 		}
 	}
+	if terminal {
+		b.subscribers = make(map[chan OperationProgress]struct{})
+	}
 }
 
 // Start 标记任务开始运行。
 func (b *ProgressBus) Start() {
 	b.mu.Lock()
 	b.running = true
+	b.closed = false
 	b.startedAt = time.Now()
 	b.mu.Unlock()
 }

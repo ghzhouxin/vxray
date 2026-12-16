@@ -23,8 +23,7 @@ type Node struct {
 }
 
 func (n *Node) IdentityKey() string {
-	parsed := &types.ParsedNode{Address: n.Address, Port: n.Port, Protocol: n.Protocol, RawConfig: n.RawConfig}
-	return parsed.IdentityKey()
+	return types.IdentityKey(n.Address, n.Port, n.Protocol)
 }
 
 type NodeFilter struct {

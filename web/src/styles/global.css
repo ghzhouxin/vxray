@@ -43,6 +43,7 @@
 
   /* Radius */
   --radius-xs: 4px;
+  --radius-sm: 6px;
   --radius-md: 8px;
   --radius-lg: 12px;
 
@@ -129,22 +130,21 @@ body,
  * ========================================================== */
 
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: var(--bg-secondary);
-  border-radius: var(--radius-xs);
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: var(--border-color);
-  border-radius: var(--radius-xs);
+  background: rgba(152, 166, 179, 0.2);
+  border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--text-tertiary);
+  background: rgba(152, 166, 179, 0.38);
 }
 
 /* ==========================================================
@@ -199,10 +199,11 @@ body,
 }
 
 .el-input__wrapper:hover {
-  box-shadow: 0 0 0 1px var(--border-color) inset;
+  border-color: var(--border-color) !important;
 }
+
 .el-input__wrapper.is-focus {
-  box-shadow: 0 0 0 1px var(--border-active) inset;
+  border-color: var(--border-active) !important;
 }
 
 .el-input__inner {
@@ -488,4 +489,48 @@ body,
 
 .detail-grid span {
   color: var(--text-tertiary);
+}
+
+.vx-toast-content {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.vx-toast-action {
+  padding: 1px 8px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: inherit;
+  font-size: var(--font-xs);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  opacity: 0.9;
+}
+
+.vx-toast-action:hover {
+  opacity: 1;
+}
+
+.vx-mini-btn {
+  padding: 2px 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: var(--font-xs);
+  line-height: 1.4;
+  cursor: pointer;
+  transition: border-color var(--el-transition-duration), color var(--el-transition-duration);
+}
+
+.vx-mini-btn:hover {
+  color: var(--primary);
+  border-color: var(--border-active);
+}
+
+.vx-mini-btn.danger:hover {
+  color: var(--danger);
+  border-color: var(--danger);
 }

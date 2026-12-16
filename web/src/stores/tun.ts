@@ -2,10 +2,11 @@ import { defineStore } from 'pinia'
 import { ref, computed } from 'vue'
 import { tunApi } from '@/api'
 import { withLoading } from '@/utils/async'
-import type { ConsoleSnapshot, TunStatusResponse } from '@/types'
+import type { ConsoleSnapshot, TunPreflight, TunStatusResponse, TunStatusState } from '@/types'
 
 export const useTunStore = defineStore('tun', () => {
   const status = ref<TunStatusResponse>({ enabled: false, state: 'disabled' })
+  const preflight = ref<TunPreflight | null>(null)
   const loading = ref(false)
 
   const isEnabled = computed(() => status.value.enabled)
@@ -13,6 +14,11 @@ export const useTunStore = defineStore('tun', () => {
 
   async function fetchStatus() {
     status.value = await tunApi.getStatus()
+  }
+
+  async function fetchPreflight() {
+    preflight.value = await tunApi.preflight()
+    return preflight.value
   }
 
   async function enable() {
@@ -29,16 +35,17 @@ export const useTunStore = defineStore('tun', () => {
     })
   }
 
+  function applyRuntimeStatus(enabled: boolean, state: TunStatusState) {
+    status.value = { enabled, state }
+  }
+
   function applyConsoleSnapshot(view: ConsoleSnapshot) {
-    status.value = {
-      enabled: view.runtime.tun_enabled,
-      state: view.runtime.tun_state
-    }
+    applyRuntimeStatus(view.runtime.tun_enabled, view.runtime.tun_state)
   }
 
   return {
-    loading,
+    loading, preflight,
     isEnabled, isTransitioning,
-    enable, disable, applyConsoleSnapshot
+    fetchPreflight, enable, disable, applyRuntimeStatus, applyConsoleSnapshot
   }
 })

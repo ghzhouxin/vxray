@@ -16,7 +16,7 @@
             </div>
           </div>
           <div class="card-body">
-            <el-form ref="formRef" :model="form" :rules="rules" label-position="top">
+            <el-form :ref="setFormRef" :model="form" :rules="rules" label-position="top">
               <el-form-item label="名称" prop="name"><el-input v-model="form.name" /></el-form-item>
               <el-form-item label="订阅地址" prop="url"><el-input v-model="form.url" type="textarea" :rows="3" /></el-form-item>
             </el-form>
@@ -44,7 +44,7 @@
             <span v-if="sub.last_sync_status === 'failed'" class="status-failed">更新失败</span>
           </div>
           <div v-if="expandedKey === sub.id" class="card-body">
-            <el-form ref="formRef" :model="form" :rules="rules" label-position="top">
+            <el-form :ref="setFormRef" :model="form" :rules="rules" label-position="top">
               <el-form-item label="名称" prop="name"><el-input v-model="form.name" /></el-form-item>
               <el-form-item label="订阅地址" prop="url"><el-input v-model="form.url" type="textarea" :rows="3" /></el-form-item>
             </el-form>
@@ -93,6 +93,10 @@ const editingId = computed(() => typeof expandedKey.value === 'number' ? expande
 const rules: FormRules = {
   name: [{ required: true, message: '请输入订阅名称', trigger: 'blur' }],
   url: [{ required: true, message: '请输入订阅地址', trigger: 'blur' }]
+}
+
+function setFormRef(el: unknown) {
+  formRef.value = el ? (el as FormInstance) : undefined
 }
 
 function handleStartEdit(sub: Subscription) {

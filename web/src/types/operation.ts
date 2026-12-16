@@ -1,6 +1,6 @@
-type OperationStatus = 'running' | 'success' | 'failed' | 'empty'
+type OperationStatus = 'running' | 'success' | 'failed' | 'empty' | 'cancelled'
 
-export type OperationType = 'node_speedtest' | 'subscription_update'
+export type OperationType = 'node_speedtest' | 'subscription_update' | 'website_auto_speedtest'
 
 export interface OperationProgress {
   type: OperationType

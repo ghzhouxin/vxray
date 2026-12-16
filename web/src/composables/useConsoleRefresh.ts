@@ -3,9 +3,7 @@ import { useNodeStore, useProxyStore, useSubscriptionStore, useTunStore, useXray
 import { consoleApi } from '@/api'
 import type { ConsoleSnapshot } from '@/types'
 
-export function useConsoleRefresh(options: {
-  applyLogsSnapshot: (snapshot: ConsoleSnapshot) => void
-}) {
+export function useConsoleRefresh() {
   const xrayStore = useXrayStore()
   const nodeStore = useNodeStore()
   const subscriptionStore = useSubscriptionStore()
@@ -26,7 +24,6 @@ export function useConsoleRefresh(options: {
     nodeSummary.timeout = snapshot.node_summary.timeout
     runtimePorts.http = snapshot.runtime.proxy.http_port
     runtimePorts.socks = snapshot.runtime.proxy.socks_port
-    options.applyLogsSnapshot(snapshot)
   }
 
   async function refreshConsole() { applySnapshot(await consoleApi.get()) }

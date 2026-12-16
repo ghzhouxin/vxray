@@ -34,7 +34,7 @@
               </template>
               <template v-else>
                 <IconButton
-                  :tooltip="target.pinned ? '取消固定' : '固定（轮流测速必须通过）'"
+                  :tooltip="target.pinned ? '取消固定' : '固定（自动优选必须通过）'"
                   :size="ICON_BUTTON_SIZE_SM"
                   :tone="target.pinned ? 'primary' : 'muted'"
                   :disabled="settingsStore.settingsSaving"
@@ -71,7 +71,7 @@ import { computed } from 'vue'
 import { Check, Close, Delete, EditPen, Plus, Star, StarFilled } from '@element-plus/icons-vue'
 import { useSettingsStore } from '@/stores'
 import { ICON_BUTTON_SIZE_LG, ICON_BUTTON_SIZE_SM } from '@/constants'
-import { msg } from '@/utils/message'
+import { handleError, msg } from '@/utils/message'
 import type { SpeedTestTarget } from '@/types'
 import { useCardEditor } from '@/composables/useCardEditor'
 import AppDialog from '@/components/AppDialog.vue'
@@ -137,8 +137,7 @@ async function persistTargets(next: SpeedTestTarget[]): Promise<boolean> {
     return true
   } catch (e) {
     settingsStore.updateWebsiteTargets(previous)
-    console.warn('[SpeedTestTargetsDialog] 保存失败', e)
-    msg.error('保存失败')
+    handleError(e, '保存失败')
     return false
   }
 }

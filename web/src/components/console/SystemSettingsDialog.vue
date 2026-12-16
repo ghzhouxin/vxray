@@ -27,7 +27,7 @@ import {
   SPEEDTEST_TIMEOUT_MIN, SPEEDTEST_TIMEOUT_MAX, SPEEDTEST_TIMEOUT_STEP,
   SPEEDTEST_CONCURRENCY_MAX, SPEEDTEST_CONCURRENCY_STEP, ICON_BUTTON_SIZE_SM
 } from '@/constants'
-import { msg } from '@/utils/message'
+import { handleError, msg } from '@/utils/message'
 import AppDialog from '@/components/AppDialog.vue'
 import IconButton from '@/components/IconButton.vue'
 import BaseSelect from '@/components/BaseSelect.vue'
@@ -50,8 +50,7 @@ async function handleResetDefault() {
     await settingsStore.resetAndSaveUserSettings()
     msg.success('已重置为默认值并保存')
   } catch (e) {
-    console.warn('[SystemSettingsDialog] 重置失败', e)
-    msg.error('重置失败')
+    handleError(e, '重置失败')
   }
 }
 </script>

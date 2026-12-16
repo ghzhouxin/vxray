@@ -109,8 +109,6 @@ func buildVMessTransport(config vmessJSONConfig) types.Transport {
 		}
 	}
 
-	headerType := normalizeHeaderType(config.Type)
-
 	switch transport.Network {
 	case types.NetworkWS:
 		transport.WebSocket = buildWebSocket(config.Path, config.Host)
@@ -122,7 +120,7 @@ func buildVMessTransport(config vmessJSONConfig) types.Transport {
 	case types.NetworkHTTPUpgrade:
 		transport.WebSocket = buildWebSocket(config.Path, config.Host)
 	case types.NetworkTCP:
-		transport.TCP = buildTCP(headerType, config.Path, config.Host)
+		transport.TCP = buildTCP(normalizeHeaderType(config.Type), config.Path, config.Host)
 	}
 	return transport
 }

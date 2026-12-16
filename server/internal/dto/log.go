@@ -3,29 +3,25 @@ package dto
 import "time"
 
 type LogFilter struct {
-	Level     string `form:"level"`
-	Tag       string `form:"tag"`
-	Keyword   string `form:"keyword"`
-	Limit     int    `form:"limit"`
-	Cursor    string `form:"cursor"`
-	StartTime string `form:"start_time"`
-	EndTime   string `form:"end_time"`
+	Level    string `form:"level"`
+	Tags     string `form:"tags"`
+	Keyword  string `form:"keyword"`
+	Limit    int    `form:"limit"`
+	BeforeID uint   `form:"before_id"`
 }
 
 type LogDTO struct {
 	ID        uint      `json:"id"`
 	Level     string    `json:"level"`
-	Message   string    `json:"message"`
 	Tag       string    `json:"tag"`
+	Message   string    `json:"message"`
 	Detail    string    `json:"detail"`
+	Count     int       `json:"count"`
 	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type LogListResponse struct {
-	Items      []LogDTO `json:"items"`
-	Tags       []string `json:"tags"`
-	Levels     []string `json:"levels"`
-	NextCursor string   `json:"next_cursor"`
-	HasMore    bool     `json:"has_more"`
+	Items        []LogDTO `json:"items"`
+	NextBeforeID uint     `json:"next_before_id"`
+	HasMore      bool     `json:"has_more"`
 }

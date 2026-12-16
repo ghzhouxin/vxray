@@ -8,6 +8,10 @@ import (
 
 func SetupRoutes(r *gin.Engine, services *service.Container) {
 	r.Use(CORS())
+	r.Use(func(c *gin.Context) {
+		c.Set(ctxLogServiceKey, services.Log)
+		c.Next()
+	})
 
 	consoleHandler := NewConsoleHandler(services)
 	subHandler := NewSubscriptionHandler(services)
@@ -23,6 +27,7 @@ func SetupRoutes(r *gin.Engine, services *service.Container) {
 	api := r.Group("/api")
 	{
 		api.GET("/console", consoleHandler.Get)
+		api.GET("/events", xrayHandler.StreamEvents)
 
 		subs := api.Group("/subscriptions")
 		{
@@ -38,6 +43,7 @@ func SetupRoutes(r *gin.Engine, services *service.Container) {
 			nodes.GET("", nodeHandler.List)
 			nodes.GET("/speedtest/status", nodeHandler.SpeedTestStatus)
 			nodes.POST("/speedtest", nodeHandler.SpeedTestByFilter)
+			nodes.POST("/speedtest/cancel", nodeHandler.CancelSpeedTest)
 			nodes.POST("/:id/activate", nodeHandler.SetActive)
 			nodes.DELETE("/:id", nodeHandler.Delete)
 			nodes.POST("/delete-failed", nodeHandler.DeleteFailed)
@@ -51,12 +57,16 @@ func SetupRoutes(r *gin.Engine, services *service.Container) {
 			xray.GET("/config", xrayHandler.GetConfig)
 			xray.GET("/config/default", xrayHandler.GetDefaultConfig)
 			xray.PUT("/config", xrayHandler.SaveConfig)
+			xray.PUT("/routing-mode", xrayHandler.SetRoutingMode)
 			xray.POST("/speedtest/websites", xrayHandler.SpeedTestWebsites)
+			xray.POST("/speedtest/websites/auto", xrayHandler.AutoWebsiteSpeedTest)
+			xray.POST("/speedtest/websites/auto/cancel", xrayHandler.CancelAutoWebsiteSpeedTest)
 		}
 
 		tun := api.Group("/tun")
 		{
 			tun.GET("/status", tunHandler.Status)
+			tun.GET("/preflight", tunHandler.Preflight)
 			tun.POST("/enable", tunHandler.Enable)
 			tun.POST("/disable", tunHandler.Disable)
 		}

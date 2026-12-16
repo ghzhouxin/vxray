@@ -24,7 +24,8 @@
         <tr
           v-for="row in visibleRows"
           :key="row.id"
-          :class="{ active: isCurrent(row) }"
+          class="node-row"
+          :class="{ active: isCurrentRunning(row), selected: isSelectedStopped(row) }"
           @click="emit('use-node', row)"
         >
           <td :title="row.name">
@@ -51,7 +52,10 @@
         <tr v-if="bottomPadding > 0" class="spacer-row"><td :colspan="6" :style="{ height: `${bottomPadding}px` }"></td></tr>
       </tbody>
     </table>
-    <div v-if="!loading && !nodes.length" class="table-empty">暂无节点数据</div>
+    <div v-if="!loading && !nodes.length" class="table-empty">
+      <span>{{ hasActiveFilter ? '无匹配节点' : '暂无节点数据' }}</span>
+      <button v-if="hasActiveFilter" type="button" class="vx-mini-btn" @click="resetFilters">重置筛选</button>
+    </div>
     <div v-if="loadingMore" class="table-loading">正在加载更多...</div>
   </div>
 </template>
@@ -60,7 +64,7 @@
 import { computed, ref } from 'vue'
 import { Aim, Delete, InfoFilled } from '@element-plus/icons-vue'
 import IconButton from '@/components/IconButton.vue'
-import { useOperationStore, useXrayStore } from '@/stores'
+import { useNodeStore, useOperationStore, useXrayStore } from '@/stores'
 import { formatTransportDetail, getLatencyClass, formatLatency } from '@/utils/formatters'
 import { NODE_ROW_HEIGHT, NODE_OVERSCAN, NODE_LOAD_MORE_THRESHOLD, NODE_VIEWPORT_HEIGHT_DEFAULT, ICON_BUTTON_SIZE_SM } from '@/constants'
 import type { Node } from '@/types'
@@ -72,10 +76,20 @@ const props = defineProps<{
   hasMore: boolean
 }>()
 
+const nodeStore = useNodeStore()
 const xrayStore = useXrayStore()
 const operationStore = useOperationStore()
-function isCurrent(node: Node) { return xrayStore.isRunning && xrayStore.currentNode?.id === node.id }
+function isCurrentRunning(node: Node) { return xrayStore.isRunning && xrayStore.currentNode?.id === node.id }
+function isSelectedStopped(node: Node) { return !xrayStore.isRunning && xrayStore.currentNode?.id === node.id }
 const speedTestRunning = computed(() => operationStore.running)
+const hasActiveFilter = computed(() =>
+  Boolean(nodeStore.filter.keyword || nodeStore.filter.protocol || nodeStore.filter.subscriptionId)
+)
+function resetFilters() {
+  nodeStore.filter.keyword = undefined
+  nodeStore.filter.protocol = undefined
+  nodeStore.filter.subscriptionId = undefined
+}
 
 const emit = defineEmits<{
   'use-node': [node: Node]
@@ -116,25 +130,128 @@ function handleScroll(event: Event) {
 </script>
 
 <style scoped>
-.node-table-shell{margin:0 var(--spacing-lg) var(--spacing-lg);flex:1;min-height:0;overflow:auto;border:1px solid var(--border-soft);border-radius:var(--radius-lg);background:var(--surface);}
-.node-table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:var(--font-xs);}
-.col-name{width:25%;}.col-address{width:24%;}.col-protocol,.col-latency{width:12%;}.col-transport{width:15%;}.col-actions,.actions-col{width:128px;}
-.node-table thead{position:sticky;top:0;z-index:2;background:var(--bg-panel);}
-.node-table th,.node-table td{padding:0 var(--spacing-md);overflow:hidden;border-bottom:1px solid var(--border-soft);text-overflow:ellipsis;white-space:nowrap;}
-.node-table th{height:var(--row-height);color:var(--text-tertiary);background:var(--bg-panel);border-bottom-color:var(--border-soft);text-align:left;font-weight:var(--weight-bold);}
-.node-table td{height:var(--row-height-lg);font-weight:var(--weight-regular);}
-.node-table tr:hover td { background: var(--bg-hover); }
-.node-table tr.active td { background: var(--bg-active); }
-.node-table tr.active { box-shadow: inset 2px 0 0 var(--primary); }
-.spacer-row td { padding: 0 !important; border-bottom: none !important; }
-.node-name{display:flex;align-items:center;gap:var(--spacing-sm);font-weight:var(--weight-bold);}
-.node-name-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
-.node-endpoint,.node-transport,.node-latency{font-family:var(--mono);}
-.node-endpoint,.node-transport{color:var(--text-secondary);font-size:var(--font-xs);}
-.node-protocol{color:var(--text-primary);}
-.actions-col{min-width:128px;overflow:visible!important;text-align:left;text-overflow:clip!important;white-space:nowrap;}
-.row-action{margin-left:var(--spacing-sm);vertical-align:middle;}
-.row-action:first-child{margin-left:0;}
-.table-loading{height:var(--row-height-sm);display:flex;align-items:center;justify-content:center;color:var(--text-tertiary);}
-.table-empty{display:flex;align-items:center;justify-content:center;padding:var(--spacing-lg);color:var(--text-tertiary);font-size:var(--font-md);}
+.node-table-shell {
+  margin: 0 var(--spacing-lg) var(--spacing-lg);
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.node-table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: var(--font-xs);
+}
+
+.col-name { width: 25%; }
+.col-address { width: 24%; }
+.col-protocol, .col-latency { width: 12%; }
+.col-transport { width: 15%; }
+.col-actions, .actions-col { width: 128px; }
+
+.node-table thead {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg-panel);
+}
+
+.node-table th,
+.node-table td {
+  padding: 0 var(--spacing-md);
+  overflow: hidden;
+  border-bottom: 1px solid var(--border-soft);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.node-table th {
+  height: var(--row-height);
+  color: var(--text-tertiary);
+  background: var(--bg-panel);
+  text-align: left;
+  font-weight: var(--weight-bold);
+}
+
+.node-table td {
+  height: var(--row-height-lg);
+  font-weight: var(--weight-regular);
+}
+
+.node-row { cursor: pointer; }
+.node-row:hover td { background: var(--bg-hover); }
+.node-row.active td { background: var(--bg-active); }
+.node-row.active { box-shadow: inset 2px 0 0 var(--primary); }
+.node-row.selected td { background: rgba(152, 166, 179, 0.04); }
+.node-row.selected { box-shadow: inset 2px 0 0 var(--text-tertiary); }
+
+.spacer-row td {
+  padding: 0 !important;
+  border-bottom: none !important;
+}
+
+.node-name {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  font-weight: var(--weight-bold);
+}
+
+.node-name-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.node-endpoint,
+.node-transport,
+.node-latency {
+  font-family: var(--mono);
+}
+
+.node-endpoint,
+.node-transport {
+  color: var(--text-secondary);
+  font-size: var(--font-xs);
+}
+
+.node-protocol { color: var(--text-primary); }
+
+.actions-col {
+  min-width: 128px;
+  overflow: visible !important;
+  text-align: left;
+  text-overflow: clip !important;
+  white-space: nowrap;
+}
+
+.row-action {
+  margin-left: var(--spacing-sm);
+  vertical-align: middle;
+}
+
+.row-action:first-child { margin-left: 0; }
+
+.table-loading {
+  height: var(--row-height-sm);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-tertiary);
+}
+
+.table-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--spacing-sm);
+  padding: var(--spacing-lg);
+  color: var(--text-tertiary);
+  font-size: var(--font-sm);
+}
 </style>

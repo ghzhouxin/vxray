@@ -12,8 +12,8 @@
         <VideoPause v-else />
       </IconButton>
       <IconButton
-        :tooltip="`系统代理：${proxyStore.systemProxyEnabled ? '开' : '关'}`"
-        :disabled="proxyStore.loading"
+        :tooltip="tunStore.isEnabled ? 'TUN 模式下无需系统代理' : `系统代理：${proxyStore.systemProxyEnabled ? '开' : '关'}`"
+        :disabled="proxyStore.loading || tunStore.isEnabled || tunStore.isTransitioning"
         :tone="proxyStore.systemProxyEnabled ? 'success' : 'default'"
         :size="ICON_BUTTON_SIZE_LG"
         @click="$emit('toggle-proxy')"
@@ -30,15 +30,59 @@
       >
         <Guide />
       </IconButton>
-      <IconButton
-        class="logs-btn"
-        tooltip="日志面板 (Alt+G)"
-        :tone="logsVisible ? 'primary' : 'default'"
-        :size="ICON_BUTTON_SIZE_LG"
-        @click="$emit('toggle-logs')"
+      <span class="logs-btn-wrap">
+        <IconButton
+          tooltip="日志面板 (Alt+G)"
+          :tone="logsVisible ? 'primary' : 'default'"
+          :size="ICON_BUTTON_SIZE_LG"
+          @click="$emit('toggle-logs')"
+        >
+          <Tickets />
+        </IconButton>
+        <span v-if="hasUnreadError" class="unread-dot" title="有新的错误日志" />
+      </span>
+    </div>
+
+    <button
+      type="button"
+      class="active-node-bar"
+      :class="{ running: xrayStore.isRunning && xrayStore.currentNode, empty: !xrayStore.currentNode }"
+      :disabled="!xrayStore.currentNode"
+      :title="xrayStore.currentNode ? `${xrayStore.currentNode.name}（点击查看详情）` : '尚未选择节点'"
+      @click="xrayStore.currentNode && $emit('open-active-node', xrayStore.currentNode)"
+    >
+      <i class="active-dot" />
+      <span class="active-node-name">{{ xrayStore.currentNode?.name || '未选择节点' }}</span>
+      <span
+        v-if="xrayStore.currentNode"
+        class="active-node-meta"
+        :class="getLatencyClass(xrayStore.currentNode.latency)"
       >
-        <Tickets />
-      </IconButton>
+        {{ formatLatency(xrayStore.currentNode.latency) }}
+      </span>
+    </button>
+
+    <div class="routing-row">
+      <button
+        v-for="item in routingModes"
+        :key="item.value"
+        type="button"
+        class="routing-btn"
+        :class="{ active: xrayStore.routingMode === item.value }"
+        :disabled="xrayStore.routingLoading || tunStore.isTransitioning"
+        @click="$emit('change-routing-mode', item.value)"
+      >
+        {{ item.label }}
+      </button>
+    </div>
+
+    <div
+      class="traffic-row"
+      :class="{ idle: !xrayStore.isRunning }"
+      :title="`累计 ↑ ${formatFileSize(xrayStore.traffic.up_total)}  ↓ ${formatFileSize(xrayStore.traffic.down_total)}`"
+    >
+      <span class="traffic-item"><i>↑</i><strong>{{ xrayStore.isRunning ? formatSpeed(xrayStore.traffic.up_speed) : '--' }}</strong></span>
+      <span class="traffic-item"><i>↓</i><strong>{{ xrayStore.isRunning ? formatSpeed(xrayStore.traffic.down_speed) : '--' }}</strong></span>
     </div>
 
     <section class="panel-card">
@@ -57,13 +101,14 @@
             <Setting />
           </IconButton>
           <IconButton
-            :tooltip="batchLoading ? '停止轮流测速' : '轮流测速 (Alt+R)'"
+            :tooltip="batchLoading ? '停止自动优选' : '自动优选 (Alt+R)'"
             :size="ICON_BUTTON_SIZE_SM"
             :tone="batchLoading ? 'danger' : 'success'"
             :disabled="xrayStore.websiteSpeedTestLoading || speedTestDisabled"
             @click="batchLoading ? $emit('cancel-batch-website-speed-test') : $emit('batch-website-speed-test')"
           >
-            <Compass />
+            <Close v-if="batchLoading" />
+            <Compass v-else />
           </IconButton>
           <IconButton
             tooltip="网站测速"
@@ -78,7 +123,12 @@
         </div>
       </div>
       <div class="speed-grid">
-        <div v-for="r in speedCells" :key="r.name" class="speed-cell">
+        <div
+          v-for="r in speedCells"
+          :key="r.name"
+          class="speed-cell"
+          :title="r.error ? `${r.name}：${r.error}` : r.name"
+        >
           <span class="cell-site">
             <AppIcon :src="r.icon" :name="r.name" :size="16" />
             <el-icon v-if="r.pinned" class="pin-mark"><StarFilled /></el-icon>
@@ -131,12 +181,19 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Aim, Compass, Connection, Document, Guide, InfoFilled, Link, Setting, StarFilled, Tickets, VideoPause, VideoPlay } from '@element-plus/icons-vue'
+import { Aim, Close, Compass, Connection, Document, Guide, InfoFilled, Link, Setting, StarFilled, Tickets, VideoPause, VideoPlay } from '@element-plus/icons-vue'
 import { useProxyStore, useSettingsStore, useTunStore, useXrayStore } from '@/stores'
 import { ICON_BUTTON_SIZE_LG, ICON_BUTTON_SIZE_SM } from '@/constants'
-import { getLatencyClass, formatLatency } from '@/utils/formatters'
+import { getLatencyClass, formatLatency, formatFileSize, formatSpeed } from '@/utils/formatters'
+import type { Node, RoutingMode } from '@/types'
 import AppIcon from '@/components/AppIcon.vue'
 import IconButton from '@/components/IconButton.vue'
+
+const routingModes: { value: RoutingMode; label: string }[] = [
+  { value: 'rule', label: '规则' },
+  { value: 'global', label: '全局' },
+  { value: 'direct', label: '直连' }
+]
 
 const xrayStore = useXrayStore()
 const proxyStore = useProxyStore()
@@ -152,6 +209,7 @@ const speedCells = computed(() =>
 
 defineProps<{
   logsVisible: boolean
+  hasUnreadError?: boolean
   speedTestDisabled?: boolean
   batchLoading?: boolean
   batchProgress?: string
@@ -161,6 +219,7 @@ defineEmits<{
   'toggle-power': []
   'toggle-proxy': []
   'toggle-tun': []
+  'change-routing-mode': [mode: RoutingMode]
   'toggle-logs': []
   'speed-test': []
   'batch-website-speed-test': []
@@ -170,6 +229,7 @@ defineEmits<{
   'open-xray-config': []
   'open-settings': []
   'open-runtime': []
+  'open-active-node': [node: Node]
 }>()
 </script>
 
@@ -192,8 +252,148 @@ defineEmits<{
   flex-wrap: wrap;
 }
 
-:deep(.logs-btn) {
+.logs-btn-wrap {
   margin-left: auto;
+  position: relative;
+  display: inline-flex;
+}
+
+.unread-dot {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--danger);
+  box-shadow: 0 0 0 2px var(--bg-base);
+  pointer-events: none;
+}
+
+.active-node-bar {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-sm);
+  padding: 7px var(--spacing-sm);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text-primary);
+  font-size: var(--font-xs);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--el-transition-duration), background var(--el-transition-duration);
+}
+
+.active-node-bar:hover:not(:disabled) {
+  border-color: var(--border-active);
+  background: var(--bg-hover);
+}
+
+.active-node-bar:disabled {
+  cursor: default;
+  color: var(--text-tertiary);
+}
+
+.active-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-tertiary);
+}
+
+.active-node-bar.running .active-dot {
+  background: var(--success);
+  box-shadow: 0 0 0 3px var(--success-light);
+}
+
+.active-node-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: var(--weight-medium);
+}
+
+.active-node-meta {
+  flex-shrink: 0;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.routing-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.routing-btn {
+  height: 26px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--font-xs);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background .15s, color .15s;
+}
+
+.routing-btn:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.routing-btn.active {
+  background: var(--primary-light);
+  color: var(--primary);
+  font-weight: var(--weight-bold);
+}
+
+.routing-btn:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+.traffic-row {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: var(--spacing-xs);
+  padding: 6px var(--spacing-sm);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  font-size: var(--font-xs);
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.traffic-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-secondary);
+}
+
+.traffic-item i {
+  font-style: normal;
+  color: var(--text-tertiary);
+}
+
+.traffic-item strong {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.traffic-row.idle .traffic-item strong {
+  color: var(--text-tertiary);
 }
 
 .panel-card {
@@ -240,8 +440,9 @@ defineEmits<{
   justify-content: space-between;
   align-items: center;
   padding: var(--spacing-sm);
+  border: 1px solid var(--border-soft);
   border-radius: var(--radius-md);
-  background: var(--surface);
+  background: var(--bg-input);
 }
 
 .speed-cell strong {

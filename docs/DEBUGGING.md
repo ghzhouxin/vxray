@@ -11,7 +11,7 @@
 - 正式版 service：
   - label: `homebrew.mxcl.vxray`
   - port: `11888`
-  - home：`~/.vxray-de`
+  - home：`~/.vxray`
 - 调试版 service：
   - port: `10888`
   - home：`~/.vxray-dev`

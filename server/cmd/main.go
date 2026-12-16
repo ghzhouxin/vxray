@@ -18,6 +18,7 @@ import (
 	"v2ray-server/internal/database"
 	"v2ray-server/internal/repository"
 	"v2ray-server/internal/service"
+	"v2ray-server/pkg/response"
 	"v2ray-server/pkg/utils"
 
 	"github.com/gin-gonic/gin"
@@ -170,9 +171,7 @@ func registerStaticWebRoutes(r *gin.Engine, webRoot string) {
 
 	r.NoRoute(func(c *gin.Context) {
 		if strings.HasPrefix(c.Request.URL.Path, "/api/") {
-			c.JSON(http.StatusNotFound, gin.H{
-				"error": "API route not found",
-			})
+			response.NotFound(c, "API route not found")
 			return
 		}
 

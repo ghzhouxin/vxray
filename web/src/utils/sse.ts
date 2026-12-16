@@ -51,7 +51,9 @@ async function createSSEStream(url: string, body: unknown): Promise<ReadableStre
     } catch {
       // keep the structured status even when the body is not JSON
     }
-    throw new SSERequestError(response.status, `HTTP ${response.status}: ${response.statusText}`, data)
+    const body = data as { message?: string } | null
+    const errMsg = body?.message || `HTTP ${response.status}: ${response.statusText}`
+    throw new SSERequestError(response.status, errMsg, data)
   }
   return response.body?.getReader() || Promise.reject(new Error('No response body'))
 }

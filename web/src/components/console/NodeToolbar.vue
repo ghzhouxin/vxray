@@ -1,11 +1,23 @@
 <template>
   <div class="node-toolbar">
     <div class="toolbar-left">
-      <input
-        class="search-input"
-        v-model="keyword"
-        placeholder="搜索节点"
-      />
+      <div class="search-box">
+        <input
+          class="search-input"
+          v-model="keyword"
+          placeholder="搜索节点"
+          @keydown.esc="keyword = ''"
+        />
+        <button
+          v-if="keyword"
+          type="button"
+          class="search-clear"
+          title="清空搜索 (Esc)"
+          @click="keyword = ''"
+        >
+          ×
+        </button>
+      </div>
       <div class="subscription-select">
         <BaseSelect
           :model-value="String(subscriptionFilter || '')"
@@ -150,11 +162,16 @@ function onButtonClick(event: 'speed-test-retest' | 'speed-test-available' | 'de
   flex-shrink: 0;
 }
 
-.search-input {
+.search-box {
+  position: relative;
   width: 200px;
   flex-shrink: 0;
+}
+
+.search-input {
+  width: 100%;
   height: var(--row-height);
-  padding: 0 var(--spacing-md);
+  padding: 0 26px 0 var(--spacing-md);
   background: var(--surface);
   border: 1px solid var(--border-soft);
   border-radius: var(--radius-md);
@@ -164,6 +181,27 @@ function onButtonClick(event: 'speed-test-retest' | 'speed-test-available' | 'de
   font-weight: var(--weight-medium);
   outline: none;
   transition: var(--el-transition-duration);
+}
+
+.search-clear {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.search-clear:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
 }
 
 .search-input::placeholder {

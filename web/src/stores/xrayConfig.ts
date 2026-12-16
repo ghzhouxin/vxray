@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { xrayApi } from '@/api'
 import { withLoading } from '@/utils/async'
+import type { SaveXrayConfigResponse } from '@/types'
 
 export const useXrayConfigStore = defineStore('xrayConfig', () => {
   const xrayConfigText = ref('')
@@ -16,10 +17,11 @@ export const useXrayConfigStore = defineStore('xrayConfig', () => {
     defaultXrayConfigText.value = defaultContent.content
   }
 
-  async function saveXrayConfig() {
-    await withLoading(loading, async () => {
-      await xrayApi.saveConfig(xrayConfigText.value)
+  async function saveXrayConfig(): Promise<SaveXrayConfigResponse> {
+    return withLoading(loading, async () => {
+      const res = await xrayApi.saveConfig(xrayConfigText.value)
       originalXrayConfigText.value = xrayConfigText.value
+      return res ?? {}
     })
   }
 

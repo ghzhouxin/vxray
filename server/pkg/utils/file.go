@@ -59,10 +59,7 @@ func EnsureFile(path string, defaultContent []byte) error {
 	if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return err
-	}
-	return os.WriteFile(path, defaultContent, 0644)
+	return writeFile(path, defaultContent)
 }
 
 func writeFile(path string, data []byte) error {

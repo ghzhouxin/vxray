@@ -1,10 +1,8 @@
 export const API_BASE_URL = '/api'
 export const NODE_PAGE_SIZE = 120
 export const REQUEST_TIMEOUT = 300000
-export const STATUS_REFRESH_INTERVAL = 5000
 
 export const LOG_DEFAULT_PAGE_SIZE = 50
-export const LOG_REFRESH_INTERVAL = 2000
 
 export const SPEED_TEST_STATUS_POLL_INTERVAL = 1500
 export const NODE_REFRESH_INTERVAL = 2000

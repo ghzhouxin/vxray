@@ -1,8 +1,7 @@
 import { useGeoStore, useProxyStore, useSettingsStore, useTunStore, useXrayConfigStore, useXrayStore } from '@/stores'
 import { useActionExecutor } from './useActionExecutor'
-import { handleError } from '@/utils/message'
-import { ElMessageBox } from 'element-plus'
-import type { RefreshContext } from '@/types'
+import { handleError, msg } from '@/utils/message'
+import type { RefreshContext, RoutingMode, SaveXrayConfigResponse } from '@/types'
 import type { ModalName } from './useModalState'
 
 interface ConsoleActionContext {
@@ -40,6 +39,16 @@ export function useConsoleHandlers(ctx: ConsoleActionContext) {
 
   async function handleTunToggle() {
     const willEnable = !tunStore.isEnabled
+    if (willEnable) {
+      const check = await tunStore.fetchPreflight().catch(() => null)
+      if (check && !check.ready) {
+        msg.warning(check.issues.join('；') || 'TUN 环境未就绪', {
+          actionLabel: '查看配置',
+          onAction: () => openRuntimeModal()
+        })
+        return
+      }
+    }
     await execute(
       async () => { if (willEnable) await tunStore.enable(); else await tunStore.disable() },
       {
@@ -50,11 +59,24 @@ export function useConsoleHandlers(ctx: ConsoleActionContext) {
     )
   }
 
+  const routingLabels: Record<RoutingMode, string> = { rule: '规则', global: '全局', direct: '直连' }
+
+  async function handleRoutingModeChange(mode: RoutingMode) {
+    await execute(() => xrayStore.setRoutingMode(mode), {
+      refreshAfterAction: refreshConsole,
+      successMsg: `已切换为${routingLabels[mode]}模式`,
+      errorMsg: '切换路由模式失败'
+    })
+  }
+
   async function openSettingsModal() {
     openModal('settings')
     try { await geoStore.fetchGeoStatus() } catch (e) { handleError(e, '加载系统设置失败') }
   }
-  async function openRuntimeModal() { openModal('runtime') }
+  async function openRuntimeModal() {
+    openModal('runtime')
+    tunStore.fetchPreflight().catch(() => {})
+  }
   async function openXrayConfigModal() {
     openModal('xrayConfig')
     if (!xrayConfigStore.xrayConfigText) {
@@ -71,27 +93,22 @@ export function useConsoleHandlers(ctx: ConsoleActionContext) {
     })
   }
   async function handleSaveXrayConfig() {
-    await execute(() => xrayConfigStore.saveXrayConfig(), {
-      refreshAfterAction: refreshConsole,
-      successMsg: '配置已保存',
-      errorMsg: '保存失败'
-    })
-  }
-
-  async function handleXrayConfigSaved() {
-    if (!xrayStore.isRunning) return
-    try {
-      await ElMessageBox.confirm('配置已保存，是否立即重启 Xray 生效？', '重启确认', {
-        confirmButtonText: '重启',
-        cancelButtonText: '稍后',
-        type: 'success'
-      })
-    } catch {
-      return
-    }
+    let result: SaveXrayConfigResponse | undefined
     await execute(
-      async () => { await xrayStore.stopXray(); await xrayStore.startXray() },
-      { refreshAfterAction: refreshConsoleAndNodes, successMsg: 'Xray 已重启', errorMsg: '重启失败' }
+      async () => {
+        result = await xrayConfigStore.saveXrayConfig()
+        if (result?.warning) {
+          msg.warning(result.warning)
+        }
+      },
+      {
+        refreshAfterAction: refreshConsole,
+        successMsg: () => {
+          if (result?.warning) return ''
+          return result?.restarted ? '配置已保存并重启生效' : '配置已保存'
+        },
+        errorMsg: '保存失败'
+      }
     )
   }
 
@@ -99,11 +116,11 @@ export function useConsoleHandlers(ctx: ConsoleActionContext) {
     handlePowerToggle,
     handleProxyToggle,
     handleTunToggle,
+    handleRoutingModeChange,
     openSettingsModal,
     openRuntimeModal,
     openXrayConfigModal,
     handleSaveUserSettings,
-    handleSaveXrayConfig,
-    handleXrayConfigSaved
+    handleSaveXrayConfig
   }
 }

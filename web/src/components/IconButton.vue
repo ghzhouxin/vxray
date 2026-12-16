@@ -1,14 +1,10 @@
 <template>
-  <el-tooltip v-if="tooltip" :content="tooltip" placement="top" effect="dark" :show-after="TOOLTIP_SHOW_AFTER_MS">
+  <el-tooltip :disabled="!tooltip" :content="tooltip" placement="top" effect="dark" :show-after="TOOLTIP_SHOW_AFTER_MS">
     <button v-bind="resolvedButtonAttrs">
       <el-icon><slot /></el-icon>
       <span v-if="label" class="ib-label">{{ label }}</span>
     </button>
   </el-tooltip>
-  <button v-else v-bind="resolvedButtonAttrs">
-    <el-icon><slot /></el-icon>
-    <span v-if="label" class="ib-label">{{ label }}</span>
-  </button>
 </template>
 
 <script setup lang="ts">
@@ -50,8 +46,9 @@ const buttonStyle = computed(() => {
 })
 
 const resolvedButtonAttrs = computed(() => ({
+  type: 'button' as const,
   ...attrs,
-  class: ['icon-button', attrs.class, {'has-label': !!props.label, block: props.block, working: props.working }],
+  class: ['icon-button', attrs.class, { 'has-label': !!props.label, block: props.block, working: props.working }],
   style: [attrs.style, buttonStyle.value],
   onClick: () => emit('click')
 }))

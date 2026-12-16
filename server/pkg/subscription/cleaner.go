@@ -8,7 +8,7 @@ import (
 )
 
 func CleanContent(content string) []string {
-	content = strings.ReplaceAll(content, "\x00", "") // strip null bytes from corrupted data files
+	content = strings.ReplaceAll(content, "\x00", "") // 清除损坏数据文件中的 null 字节
 	content = tryBase64Decode(content)
 	urls := extractURLs(content)
 	urls = filterValidURLs(urls)
@@ -91,7 +91,7 @@ func findNextURLBounds(s string) (start, end int) {
 		case strings.IndexByte(" \t\n\r", s[end]) != -1:
 			return start, end
 		case s[end] == '#':
-			return start, len(s) // fragment is part of the URL
+			return start, len(s) // # 后面是 fragment，属于 URL 的一部分
 		case startsWithProtocol(s[end:]):
 			return start, end
 		}
@@ -123,7 +123,7 @@ func filterValidURLs(urls []string) []string {
 	var result []string
 	for _, url := range urls {
 		if strings.HasPrefix(url, types.PrefixSSR) {
-			continue // xray-core does not support SSR; skip silently
+			continue // xray-core 不支持 SSR，静默跳过
 		}
 		if utils.IsValidNodeURL(url) {
 			result = append(result, url)
