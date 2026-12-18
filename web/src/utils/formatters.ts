@@ -9,10 +9,6 @@ export function formatFileSize(bytes: number): string {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(i >= 2 ? 1 : 0)) + ' ' + sizes[i]
 }
 
-export function formatSpeed(bytesPerSec: number): string {
-  return `${formatFileSize(bytesPerSec)}/s`
-}
-
 function formatWithOptions(time?: string, options?: Intl.DateTimeFormatOptions): string {
   if (!time) return '-'
   return new Date(time).toLocaleString('zh-CN', options)

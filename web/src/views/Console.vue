@@ -30,19 +30,38 @@
         <span class="task-metric failed">失败 {{ formatTaskNumber(activeTaskStatus.failed, activeTaskStatus.total) }}</span>
         <button v-if="operationStore.type === 'node_speedtest'" type="button" class="vx-mini-btn danger task-cancel-btn" @click="cancelSpeedTest">取消</button>
       </div>
-      <div class="node-summary">
-        <span>全部 <strong>{{ nodeSummary.all || '-' }}</strong></span>
-        <span>可用 <strong class="success">{{ nodeSummary.available || '-' }}</strong></span>
-        <span>待测 <strong class="warning">{{ nodeSummary.pending || '-' }}</strong></span>
-        <span>超时 <strong class="error">{{ nodeSummary.timeout || '-' }}</strong></span>
+      <div class="header-right">
+        <div class="summary-strip" title="点击按节点延迟状态筛选">
+          <button
+            v-for="seg in summarySegments"
+            :key="seg.key"
+            type="button"
+            class="summary-seg"
+            :class="{ active: activeLatencyFilter === seg.key }"
+            @click="selectLatencyFilter(seg.key)"
+          >
+            {{ seg.label }}
+            <strong :class="seg.tone">{{ seg.value || '-' }}</strong>
+          </button>
+        </div>
+        <button
+          ref="headerLogBtnRef"
+          type="button"
+          class="header-log-btn"
+          :class="{ active: !logsCollapsed }"
+          title="日志面板 (Alt+G)"
+          @click="toggleLogs"
+        >
+          <el-icon><Tickets /></el-icon>
+          <span>日志</span>
+          <i v-if="hasUnreadError" class="unread-dot" title="有新的错误日志" />
+        </button>
       </div>
     </header>
 
     <main class="console-main">
       <ControlPanel
         ref="controlPanelRef"
-        :logs-visible="!logsCollapsed"
-        :has-unread-error="hasUnreadError"
         :speed-test-disabled="autoSpeedTestPending"
         :batch-loading="batchWebsiteSpeedTestLoading"
         :batch-progress="batchWebsiteSpeedTestProgress"
@@ -50,7 +69,6 @@
         @toggle-proxy="handleProxyToggle"
         @toggle-tun="handleTunToggle"
         @change-routing-mode="handleRoutingModeChange"
-        @toggle-logs="toggleLogs"
         @speed-test="runWebsiteSpeedTest"
         @batch-website-speed-test="runBatchWebsiteSpeedTest"
         @cancel-batch-website-speed-test="cancelBatchWebsiteSpeedTest"
@@ -59,10 +77,9 @@
         @open-xray-config="openXrayConfigModal"
         @open-settings="openSettingsModal"
         @open-runtime="openRuntimeModal"
-        @open-active-node="openNodeDetail"
       />
 
-      <div class="work-pane" :class="{ 'logs-open': !logsCollapsed }">
+      <div class="work-pane" :style="{ paddingBottom: logsCollapsed ? '0px' : `${logPanelHeight}px` }">
         <NodeToolbar
           ref="nodeToolbarRef"
           :subscription-updating="batchUpdating"
@@ -90,6 +107,7 @@
     <LogPanel
       ref="logPanelRef"
       v-model:collapsed="logsCollapsed"
+      v-model:height="logPanelHeight"
       v-model:view="logView"
       v-model:route-filter="logRouteFilter"
       v-model:keyword="logKeyword"
@@ -147,6 +165,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
 import { onKeyStroke } from '@vueuse/core'
+import { Tickets } from '@element-plus/icons-vue'
 import ControlPanel from '@/components/console/ControlPanel.vue'
 import LogPanel from '@/components/console/LogPanel.vue'
 import NodeTable from '@/components/console/NodeTable.vue'
@@ -156,7 +175,7 @@ import { useConsoleHandlers, useConsoleLogs, useConsoleRefresh, useModalState, u
 import { API_BASE_URL } from '@/constants'
 import { copyText } from '@/utils/clipboard'
 import { handleError, setLogJumpHandler } from '@/utils/message'
-import type { AccessLog, Log, Node, XrayStatusResponse } from '@/types'
+import type { AccessLog, Log, Node, NodeLatencyStatus, XrayStatusResponse } from '@/types'
 
 const NodeDetailDialog = defineAsyncComponent(() => import('@/components/console/NodeDetailDialog.vue'))
 const RuntimeDialog = defineAsyncComponent(() => import('@/components/console/RuntimeDialog.vue'))
@@ -175,6 +194,8 @@ const controlPanelRef = ref()
 const nodeToolbarRef = ref()
 const nodeTableRef = ref()
 const logPanelRef = ref()
+const headerLogBtnRef = ref<HTMLElement>()
+const logPanelHeight = ref(260)
 
 const {
   collapsed: logsCollapsed,
@@ -200,13 +221,29 @@ const {
   controlPanelRef.value?.$el,
   nodeToolbarRef.value?.$el,
   nodeTableRef.value?.$el,
-  logPanelRef.value?.$el
+  logPanelRef.value?.$el,
+  headerLogBtnRef.value
 ].filter((el): el is HTMLElement => Boolean(el)))
 
 const {
   nodeSummary, runtimePorts,
   refreshConsole, refreshNodes, refreshConsoleAndNodes
 } = useConsoleRefresh()
+
+type SummaryFilterKey = 'all' | NodeLatencyStatus
+const activeLatencyFilter = computed<SummaryFilterKey>(() => {
+  const statuses = nodeStore.filter.latencyStatuses
+  return statuses?.length === 1 ? statuses[0] : 'all'
+})
+const summarySegments = computed<{ key: SummaryFilterKey; label: string; value: number; tone?: string }[]>(() => [
+  { key: 'all', label: '全部', value: nodeSummary.all },
+  { key: 'available', label: '可用', value: nodeSummary.available, tone: 'success' },
+  { key: 'pending', label: '待测', value: nodeSummary.pending, tone: 'warning' },
+  { key: 'timeout', label: '超时', value: nodeSummary.timeout, tone: 'error' }
+])
+function selectLatencyFilter(key: SummaryFilterKey) {
+  nodeStore.filter.latencyStatuses = key === 'all' ? undefined : [key]
+}
 
 const refreshContext = { refreshConsole, refreshConsoleAndNodes }
 
@@ -416,11 +453,6 @@ onBeforeUnmount(() => {
 .work-pane {
   min-width: 0;
   flex-direction: column;
-  transition: padding-bottom .2s;
-}
-
-.work-pane.logs-open {
-  padding-bottom: var(--log-panel-height);
 }
 
 .console-header {
@@ -470,26 +502,89 @@ onBeforeUnmount(() => {
   background: var(--danger);
 }
 
-.node-summary {
+.header-right {
   display: flex;
-  gap: var(--spacing-sm);
-  color: var(--text-secondary);
-}
-
-.node-summary span {
-  height: var(--row-height-sm);
-  padding: 0 var(--spacing-sm);
-  display: inline-flex;
   align-items: center;
   gap: var(--spacing-sm);
+}
+
+.summary-strip {
+  display: inline-flex;
+  align-items: center;
+  height: var(--row-height-sm);
+  padding: 0 3px;
   background: var(--surface);
   border: 1px solid var(--border-soft);
   border-radius: var(--radius-md);
 }
 
-.node-summary strong {
+.summary-seg {
+  height: 22px;
+  padding: 0 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--font-xs);
+  cursor: pointer;
+  transition: background var(--el-transition-duration), color var(--el-transition-duration);
+}
+
+.summary-seg:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.summary-seg.active {
+  background: var(--primary-light);
+  color: var(--primary);
+}
+
+.summary-seg strong {
+  font-family: var(--mono);
   font-weight: var(--weight-bold);
   font-variant-numeric: tabular-nums;
+}
+
+.summary-seg .error { color: var(--danger); }
+.summary-seg .success { color: var(--success); }
+.summary-seg .warning { color: var(--warning); }
+
+.header-log-btn {
+  height: var(--row-height-sm);
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text-secondary);
+  font-size: var(--font-xs);
+  cursor: pointer;
+  transition: border-color var(--el-transition-duration), color var(--el-transition-duration), background var(--el-transition-duration);
+}
+
+.header-log-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-active);
+}
+
+.header-log-btn.active {
+  background: var(--primary-light);
+  border-color: var(--border-active);
+  color: var(--primary);
+  font-weight: var(--weight-bold);
+}
+
+.unread-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--danger);
 }
 
 .task-status-bar {
@@ -531,17 +626,5 @@ onBeforeUnmount(() => {
 
 .task-cancel-btn {
   margin-left: var(--spacing-xs);
-}
-
-.node-summary .error {
-  color: var(--danger) !important;
-}
-
-.node-summary .success {
-  color: var(--success);
-}
-
-.node-summary .warning {
-  color: var(--warning);
 }
 </style>

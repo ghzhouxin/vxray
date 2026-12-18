@@ -4,13 +4,11 @@ import { xrayApi } from '@/api'
 import { withLoading } from '@/utils/async'
 import { useProxyStore } from './proxy'
 import { useTunStore } from './tun'
-import type { ConsoleSnapshot, RoutingMode, TrafficStats, XrayStatusResponse } from '@/types'
-
-const emptyTraffic: TrafficStats = { up_speed: 0, down_speed: 0, up_total: 0, down_total: 0 }
+import type { ConsoleSnapshot, RoutingMode, XrayStatusResponse } from '@/types'
 
 export const useXrayStore = defineStore('xray', () => {
   const status = ref<XrayStatusResponse>({
-    running: false, tun_enabled: false, tun_state: 'disabled', routing_mode: 'rule', traffic: emptyTraffic
+    running: false, tun_enabled: false, tun_state: 'disabled', routing_mode: 'rule'
   })
   const loading = ref(false)
   const routingLoading = ref(false)
@@ -19,7 +17,6 @@ export const useXrayStore = defineStore('xray', () => {
   const currentNode = computed(() => status.value.current_node)
   const routingMode = computed<RoutingMode>(() => status.value.routing_mode || 'rule')
   const xrayVersion = computed(() => status.value.xray_version || '')
-  const traffic = computed<TrafficStats>(() => status.value.traffic ?? emptyTraffic)
 
   function applyRuntimeStatus(res: XrayStatusResponse) {
     status.value = res
@@ -62,7 +59,6 @@ export const useXrayStore = defineStore('xray', () => {
       tun_state: view.runtime.tun_state,
       routing_mode: view.runtime.routing_mode || 'rule',
       xray_version: view.runtime.xray_version,
-      traffic: view.runtime.traffic ?? emptyTraffic,
       current_node: view.runtime.current_node
     }
   }
@@ -79,7 +75,7 @@ export const useXrayStore = defineStore('xray', () => {
 
   return {
     loading, routingLoading, websiteSpeedTestLoading,
-    isRunning, currentNode, routingMode, xrayVersion, traffic,
+    isRunning, currentNode, routingMode, xrayVersion,
     fetchStatus, applyRuntimeStatus, startXray, stopXray, setRoutingMode, applyConsoleSnapshot,
     speedTestWebsites
   }

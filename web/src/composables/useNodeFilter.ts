@@ -14,7 +14,7 @@ export function useNodeFilter(options: {
   const subscriptionFilter = computed({ get: () => nodeStore.filter.subscriptionId || '', set: (v: number | '') => { nodeStore.filter.subscriptionId = v || undefined } })
 
   const debouncedFetch = useDebounceFn(() => options.refreshNodes().catch(e => handleError(e, '加载节点失败')), DEBOUNCE_MS)
-  watch([keyword, protocolFilter, subscriptionFilter], debouncedFetch)
+  watch([keyword, protocolFilter, subscriptionFilter, () => nodeStore.filter.latencyStatuses], debouncedFetch)
 
   return { keyword, protocolFilter, subscriptionFilter }
 }

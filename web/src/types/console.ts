@@ -1,7 +1,7 @@
 import type { Node, ProtocolOption } from './node'
 import type { Subscription } from './subscription'
 import type { TunStatusState } from './tun'
-import type { RoutingMode, TrafficStats } from './xray'
+import type { RoutingMode } from './xray'
 
 export interface RefreshContext {
   refreshConsole: () => Promise<void>
@@ -21,7 +21,6 @@ export interface ConsoleSnapshot {
     tun_state: TunStatusState
     routing_mode: RoutingMode
     xray_version?: string
-    traffic?: TrafficStats
     proxy: {
       enabled: boolean
       http_port: number

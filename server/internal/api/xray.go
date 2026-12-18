@@ -27,7 +27,6 @@ func (h *XrayHandler) buildRuntimeStatus() dto.XrayStatusResponse {
 		ProxyEnabled: h.services.Proxy.IsEnabled(),
 		RoutingMode:  xraySvc.RoutingMode(),
 		XrayVersion:  xraySvc.Version(),
-		Traffic:      xraySvc.SampleTraffic(),
 		CurrentNode:  service.ToNodeInfo(xraySvc.GetActiveNode()),
 		SpeedTest:    h.services.Node.ActiveSpeedTestProgress(),
 	}
@@ -63,7 +62,7 @@ func (h *XrayHandler) StreamEvents(c *gin.Context) {
 	accessCh, unsubAccess := h.services.Log.SubscribeAccess()
 	defer unsubAccess()
 
-	ticker := time.NewTicker(time.Second)
+	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	ctx := c.Request.Context()
 	for {

@@ -54,9 +54,9 @@
   --row-height-xxs: 20px;
 
   /* Size — Layout Dimensions */
-  --header-height: 50px;
-  --log-panel-height: 300px;
-  --control-pane-width: 304px;
+  --header-height: 48px;
+  --log-panel-height: 260px;
+  --control-pane-width: 252px;
   --log-col-time: 54px;
   --log-col-level: 38px;
   --log-col-tag: 48px;

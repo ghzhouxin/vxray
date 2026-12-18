@@ -21,15 +21,8 @@ import (
 	"gorm.io/gorm"
 )
 
-type TrafficSnapshot struct {
-	UpSpeed   int64 `json:"up_speed"`
-	DownSpeed int64 `json:"down_speed"`
-	UpTotal   int64 `json:"up_total"`
-	DownTotal int64 `json:"down_total"`
-}
-
-// XrayService 统一管理 user/root 两个 xray 进程实例、TUN 模式切换、gRPC 热更新、
-// 实时流量统计以及网站测速/自动优选。
+// XrayService 统一管理 user/root 两个 xray 进程实例、TUN 模式切换、gRPC 热更新
+// 以及网站测速/自动优选。
 type XrayService struct {
 	parentCtx       context.Context
 	user            *xray.Manager
@@ -47,9 +40,6 @@ type XrayService struct {
 	crashMu         sync.Mutex
 	lastCrashAt     time.Time
 	websiteSlot     TaskSlot
-	trafficMu       sync.Mutex
-	traffic         TrafficSnapshot
-	lastTrafficAt   time.Time
 }
 
 const (
@@ -92,50 +82,6 @@ func (s *XrayService) apiPort() int        { return s.cfg.SystemMeta().Xray.APIP
 func (s *XrayService) Close() error {
 	s.api.Close()
 	return s.Stop()
-}
-
-// SampleTraffic 采集一次出站流量并计算实时速率；800ms 内重复调用直接返回缓存，避免多端并发把计数器清零。
-func (s *XrayService) SampleTraffic() TrafficSnapshot {
-	s.trafficMu.Lock()
-	defer s.trafficMu.Unlock()
-
-	if !s.Status() {
-		s.traffic.UpSpeed = 0
-		s.traffic.DownSpeed = 0
-		s.lastTrafficAt = time.Time{}
-		return s.traffic
-	}
-
-	now := time.Now()
-	if !s.lastTrafficAt.IsZero() && now.Sub(s.lastTrafficAt) < 800*time.Millisecond {
-		return s.traffic
-	}
-
-	delta, err := s.api.QueryTraffic(true)
-	if err != nil {
-		s.traffic.UpSpeed = 0
-		s.traffic.DownSpeed = 0
-		return s.traffic
-	}
-
-	elapsed := 1.0
-	if !s.lastTrafficAt.IsZero() {
-		if sec := now.Sub(s.lastTrafficAt).Seconds(); sec > 0.1 {
-			elapsed = sec
-		}
-	}
-	s.lastTrafficAt = now
-	s.traffic.UpSpeed = int64(float64(delta.Uplink) / elapsed)
-	s.traffic.DownSpeed = int64(float64(delta.Downlink) / elapsed)
-	s.traffic.UpTotal += delta.Uplink
-	s.traffic.DownTotal += delta.Downlink
-	return s.traffic
-}
-
-func (s *XrayService) Traffic() TrafficSnapshot {
-	s.trafficMu.Lock()
-	defer s.trafficMu.Unlock()
-	return s.traffic
 }
 
 func (s *XrayService) SetRoutingMode(mode string) error {

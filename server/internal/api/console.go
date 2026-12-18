@@ -45,7 +45,6 @@ func (h *ConsoleHandler) Get(c *gin.Context) {
 		TunState:    tunState.String(),
 		RoutingMode: h.services.Xray.RoutingMode(),
 		XrayVersion: h.services.Xray.Version(),
-		Traffic:     h.services.Xray.Traffic(),
 		Proxy:       proxy,
 		CurrentNode: service.ToNodeInfo(h.services.Xray.GetActiveNode()),
 	}

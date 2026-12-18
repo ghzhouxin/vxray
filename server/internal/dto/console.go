@@ -10,14 +10,13 @@ type ConsoleSnapshot struct {
 }
 
 type ConsoleRuntimeDTO struct {
-	Running     bool                    `json:"running"`
-	TunEnabled  bool                    `json:"tun_enabled"`
-	TunState    string                  `json:"tun_state"`
-	RoutingMode string                  `json:"routing_mode"`
-	XrayVersion string                  `json:"xray_version,omitempty"`
-	Traffic     service.TrafficSnapshot `json:"traffic"`
-	Proxy       ProxyDTO                `json:"proxy"`
-	CurrentNode *service.NodeInfo       `json:"current_node,omitempty"`
+	Running     bool              `json:"running"`
+	TunEnabled  bool              `json:"tun_enabled"`
+	TunState    string            `json:"tun_state"`
+	RoutingMode string            `json:"routing_mode"`
+	XrayVersion string            `json:"xray_version,omitempty"`
+	Proxy       ProxyDTO          `json:"proxy"`
+	CurrentNode *service.NodeInfo `json:"current_node,omitempty"`
 }
 
 type ProxyDTO struct {

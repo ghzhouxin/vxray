@@ -83,12 +83,18 @@ function isCurrentRunning(node: Node) { return xrayStore.isRunning && xrayStore.
 function isSelectedStopped(node: Node) { return !xrayStore.isRunning && xrayStore.currentNode?.id === node.id }
 const speedTestRunning = computed(() => operationStore.running)
 const hasActiveFilter = computed(() =>
-  Boolean(nodeStore.filter.keyword || nodeStore.filter.protocol || nodeStore.filter.subscriptionId)
+  Boolean(
+    nodeStore.filter.keyword ||
+    nodeStore.filter.protocol ||
+    nodeStore.filter.subscriptionId ||
+    nodeStore.filter.latencyStatuses?.length
+  )
 )
 function resetFilters() {
   nodeStore.filter.keyword = undefined
   nodeStore.filter.protocol = undefined
   nodeStore.filter.subscriptionId = undefined
+  nodeStore.filter.latencyStatuses = undefined
 }
 
 const emit = defineEmits<{

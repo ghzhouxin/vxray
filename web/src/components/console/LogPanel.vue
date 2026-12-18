@@ -1,5 +1,6 @@
 <template>
-  <footer class="log-panel" :class="{ collapsed }">
+  <footer class="log-panel" :class="{ collapsed, resizing }" :style="collapsed ? undefined : { height: `${height}px` }">
+    <div v-if="!collapsed" class="resize-handle" title="拖动调整日志面板高度" @mousedown.prevent="startResize" />
     <div class="log-header" @click="emit('update:collapsed', !collapsed)">
       <div class="log-header-hit">
         <div class="log-header-title">日志</div>
@@ -183,6 +184,7 @@ const routeFilterOptions: { value: TrafficRouteFilter; label: string; tone?: str
 
 const props = defineProps<{
   collapsed: boolean
+  height: number
   logs: Log[]
   accessLogs: AccessLog[]
   bufferedCount: number
@@ -196,6 +198,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   'update:collapsed': [value: boolean]
+  'update:height': [value: number]
   'update:view': [value: LogViewMode]
   'update:routeFilter': [value: TrafficRouteFilter]
   'update:keyword': [value: string]
@@ -209,7 +212,30 @@ const emit = defineEmits<{
 
 const loadMoreSentinel = ref<HTMLElement>()
 const logBodyRef = ref<HTMLElement>()
+const resizing = ref(false)
 let observer: IntersectionObserver | null = null
+let stopResizeListeners: (() => void) | null = null
+
+function startResize(e: MouseEvent) {
+  stopResizeListeners?.()
+  resizing.value = true
+  const startY = e.clientY
+  const startH = props.height
+  const onMove = (ev: MouseEvent) => {
+    const maxH = Math.max(240, window.innerHeight - 160)
+    const nextH = Math.max(160, Math.min(maxH, Math.round(startH + (startY - ev.clientY))))
+    emit('update:height', nextH)
+  }
+  const cleanup = () => {
+    resizing.value = false
+    window.removeEventListener('mousemove', onMove)
+    window.removeEventListener('mouseup', cleanup)
+    stopResizeListeners = null
+  }
+  stopResizeListeners = cleanup
+  window.addEventListener('mousemove', onMove)
+  window.addEventListener('mouseup', cleanup)
+}
 
 function outboundTone(item: AccessLog): string {
   if (item.rejected || item.outbound === 'block') return 'error'
@@ -283,7 +309,10 @@ watch(() => props.view, () => {
 })
 watch([loadMoreSentinel, () => props.collapsed], () => nextTick(setupObserver))
 onMounted(() => nextTick(setupObserver))
-onBeforeUnmount(() => observer?.disconnect())
+onBeforeUnmount(() => {
+  stopResizeListeners?.()
+  observer?.disconnect()
+})
 </script>
 
 <style scoped>
@@ -301,10 +330,38 @@ onBeforeUnmount(() => observer?.disconnect())
   transition: height .2s;
 }
 
+.log-panel.resizing {
+  transition: none;
+  user-select: none;
+}
+
 .log-panel.collapsed {
   height: 0;
   border-top: none;
   overflow: hidden;
+}
+
+.resize-handle {
+  height: 6px;
+  margin-top: -3px;
+  display: grid;
+  place-items: center;
+  cursor: ns-resize;
+  flex-shrink: 0;
+}
+
+.resize-handle::after {
+  content: '';
+  width: 36px;
+  height: 3px;
+  border-radius: 999px;
+  background: rgba(224, 236, 248, 0.14);
+  transition: background var(--el-transition-duration);
+}
+
+.resize-handle:hover::after,
+.log-panel.resizing .resize-handle::after {
+  background: var(--primary);
 }
 
 .log-header {

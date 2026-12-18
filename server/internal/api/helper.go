@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -94,13 +95,30 @@ func bindQuery(c *gin.Context, req any) bool {
 	return true
 }
 
+func parseStringListQuery(c *gin.Context, key string) []string {
+	raw := c.QueryArray(key + "[]")
+	if len(raw) == 0 {
+		raw = c.QueryArray(key)
+	}
+	var out []string
+	for _, item := range raw {
+		for _, part := range strings.Split(item, ",") {
+			if s := strings.TrimSpace(part); s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
 func buildNodeFilter(c *gin.Context) model.NodeFilter {
 	return model.NodeFilter{
-		Protocol:       c.Query("protocol"),
-		Keyword:        c.Query("keyword"),
-		SubscriptionID: parseUintQuery(c, "subscription_id"),
-		Cursor:         c.Query("cursor"),
-		Limit:          parseIntQuery(c, "limit"),
+		Protocol:        c.Query("protocol"),
+		Keyword:         c.Query("keyword"),
+		SubscriptionID:  parseUintQuery(c, "subscription_id"),
+		LatencyStatuses: parseStringListQuery(c, "latency_statuses"),
+		Cursor:          c.Query("cursor"),
+		Limit:           parseIntQuery(c, "limit"),
 	}
 }
 
