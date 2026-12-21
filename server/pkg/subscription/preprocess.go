@@ -57,16 +57,13 @@ func fixIllegalUserinfoChars(nodeURL string) string {
 	start := schemeEnd + 3
 
 	authEnd := len(nodeURL)
-	for i := start; i < len(nodeURL); i++ {
-		if nodeURL[i] == '/' || nodeURL[i] == '?' || nodeURL[i] == '#' {
-			authEnd = i
-			break
-		}
+	if idx := strings.IndexAny(nodeURL[start:], "/?#"); idx != -1 {
+		authEnd = start + idx
 	}
 	authority := nodeURL[start:authEnd]
 
-	atIdx := strings.Index(authority, "@")
-	if atIdx == -1 {
+	userinfo, hostPort, hasAt := strings.Cut(authority, "@")
+	if !hasAt {
 		// 无 @ —— authority 全部是 host。若是合法 IPv6 字面量 [::1]:port 则保留。
 		if strings.HasPrefix(authority, "[") && strings.Contains(authority, "]") {
 			return nodeURL
@@ -78,12 +75,11 @@ func fixIllegalUserinfoChars(nodeURL string) string {
 		return nodeURL[:start] + fixed + nodeURL[authEnd:]
 	}
 
-	userinfo := authority[:atIdx]
 	fixed := encodeIllegalUserinfoChars(userinfo)
 	if fixed == userinfo {
 		return nodeURL
 	}
-	return nodeURL[:start] + fixed + authority[atIdx:] + nodeURL[authEnd:]
+	return nodeURL[:start] + fixed + "@" + hostPort + nodeURL[authEnd:]
 }
 
 // encodeIllegalUserinfoChars 把不在 RFC 3986 userinfo 合法集合内的字符百分号编码（保留已编码的 %XX）。

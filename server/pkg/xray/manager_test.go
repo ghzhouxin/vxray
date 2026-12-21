@@ -59,7 +59,7 @@ func TestListenAddrsOfAndWaitAddrsFree(t *testing.T) {
 	}
 }
 
-func TestInjectTunInboundAndAPIConfig(t *testing.T) {
+func TestPrepareRuntimeConfig(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "config.json")
 	dst := filepath.Join(dir, "tun-config.json")
@@ -76,16 +76,21 @@ func TestInjectTunInboundAndAPIConfig(t *testing.T) {
 	if err := utils.WriteJSON(src, raw); err != nil {
 		t.Fatalf("write src: %v", err)
 	}
-	if err := InjectAPIConfig(src, 18890); err != nil {
-		t.Fatalf("InjectAPIConfig: %v", err)
-	}
-	if err := PrepareRuntimeConfig(src, dst, RuntimeOptions{EnableTun: true, RoutingMode: "rule"}); err != nil {
+	if err := PrepareRuntimeConfig(src, dst, RuntimeOptions{
+		EnableTun:   true,
+		RoutingMode: "rule",
+		APIPort:     18890,
+	}); err != nil {
 		t.Fatalf("PrepareRuntimeConfig: %v", err)
 	}
 
 	var tunCfg map[string]any
 	if err := utils.ReadJSON(dst, &tunCfg); err != nil {
 		t.Fatalf("read tunCfg: %v", err)
+	}
+	apiCfg, _ := tunCfg["api"].(map[string]any)
+	if apiCfg["listen"] != "127.0.0.1:18890" {
+		t.Fatalf("expected api.listen 127.0.0.1:18890, got %v", apiCfg)
 	}
 	inbounds, _ := tunCfg["inbounds"].([]any)
 	if len(inbounds) != 2 {
@@ -94,5 +99,14 @@ func TestInjectTunInboundAndAPIConfig(t *testing.T) {
 	outbounds, _ := tunCfg["outbounds"].([]any)
 	if len(outbounds) != 2 {
 		t.Fatalf("expected initial proxy + direct outbounds in tun config, got %v", outbounds)
+	}
+
+	// 验证原始用户 config.json 未被修改
+	var srcCfg map[string]any
+	if err := utils.ReadJSON(src, &srcCfg); err != nil {
+		t.Fatalf("read srcCfg: %v", err)
+	}
+	if _, hasAPI := srcCfg["api"]; hasAPI {
+		t.Fatalf("expected source config.json to remain untouched, got api=%v", srcCfg["api"])
 	}
 }

@@ -8,7 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"v2ray-server/internal/constants"
@@ -21,42 +21,43 @@ import (
 	"gorm.io/gorm"
 )
 
-const progressTypeSubscription = "subscription_update"
+const (
+	progressTypeSubscription = "subscription_update"
+	maxRefreshConcurrency    = 4
+)
 
 var ErrSubscriptionRefreshRunning = errors.New("subscription_refresh_running")
 
 type SubscriptionService struct {
-	repo         *repository.SubscriptionRepository
-	nodeRepo     *repository.NodeRepository
-	logger       *TaggedLogger
-	client       *http.Client
-	batchRunning atomic.Bool
+	parentCtx   context.Context
+	repo        *repository.SubscriptionRepository
+	nodeRepo    *repository.NodeRepository
+	logger      *TaggedLogger
+	client      *http.Client
+	refreshSlot TaskSlot
 }
 
-// BatchUpdateResult 汇总批量订阅更新的结果。
-type BatchUpdateResult struct {
-	Total   int `json:"total"`
-	Success int `json:"success"`
-	Failed  int `json:"failed"`
-}
-
-func NewSubscriptionService(db *gorm.DB, logSvc *LogService, nodeRepo *repository.NodeRepository) *SubscriptionService {
+func NewSubscriptionService(parentCtx context.Context, db *gorm.DB, logSvc *LogService, nodeRepo *repository.NodeRepository) *SubscriptionService {
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
 	return &SubscriptionService{
-		repo:     repository.NewSubscriptionRepository(db),
-		nodeRepo: nodeRepo,
-		logger:   logSvc.NewTaggedLogger(constants.TagSubscription),
-		client:   utils.LongRunningHTTPClient(),
+		parentCtx: parentCtx,
+		repo:      repository.NewSubscriptionRepository(db),
+		nodeRepo:  nodeRepo,
+		logger:    logSvc.NewTaggedLogger(constants.TagSubscription),
+		client:    utils.LongRunningHTTPClient(),
 	}
 }
 
-// AcquireBatchBus 独占一次批量订阅更新任务并返回其进度总线；已有任务运行时返回 ErrSubscriptionRefreshRunning。
-// 调用方必须将返回的 bus 交给 RunNodesBatch（由其负责释放独占标记与终结总线）。
-func (s *SubscriptionService) AcquireBatchBus() (*ProgressBus, error) {
-	if !s.batchRunning.CompareAndSwap(false, true) {
+// StartRefreshJob 在后台独占执行一次批量订阅更新，返回进度总线；已有任务运行时返回 ErrSubscriptionRefreshRunning。
+func (s *SubscriptionService) StartRefreshJob(ids []uint) (*ProgressBus, error) {
+	bus, ok := s.refreshSlot.Run(s.parentCtx, progressTypeSubscription, "订阅更新异常", s.logger, nil, func(ctx context.Context, bus *ProgressBus) {
+		s.runRefreshJob(ctx, ids, bus)
+	})
+	if !ok {
 		return nil, ErrSubscriptionRefreshRunning
 	}
-	bus := NewProgressBus()
-	bus.Start()
 	return bus, nil
 }
 
@@ -68,16 +69,26 @@ func (s *SubscriptionService) log(op string, id uint, name string, err error) {
 	}
 }
 
-func (s *SubscriptionService) fail(id uint, stage string, err error, start time.Time) error {
+func (s *SubscriptionService) fail(id uint, stage string, err error, fetchMs int64, start time.Time) error {
 	s.updateSyncStatus(id, "failed", nil)
-	s.logger.Error(stage+"失败", map[string]any{"id": id, "error": err.Error(), "total_ms": time.Since(start).Milliseconds()})
+	s.logger.Error(stage+"失败", map[string]any{
+		"id":       id,
+		"error":    err.Error(),
+		"fetch_ms": fetchMs,
+		"total_ms": time.Since(start).Milliseconds(),
+	})
 	return err
 }
 
-func (s *SubscriptionService) markSuccess(id uint, name, msg string, start time.Time) {
+func (s *SubscriptionService) markSuccess(id uint, name, msg string, fetchMs int64, start time.Time) {
 	now := time.Now()
 	s.updateSyncStatus(id, "success", &now)
-	s.logger.Info("订阅更新"+msg, map[string]any{"id": id, "name": name, "total_ms": time.Since(start).Milliseconds()})
+	s.logger.Info("订阅更新"+msg, map[string]any{
+		"id":       id,
+		"name":     name,
+		"fetch_ms": fetchMs,
+		"total_ms": time.Since(start).Milliseconds(),
+	})
 }
 
 func (s *SubscriptionService) List() ([]model.Subscription, error) {
@@ -113,17 +124,7 @@ func (s *SubscriptionService) Delete(id uint) error {
 	return err
 }
 
-func (s *SubscriptionService) UpdateNodesBatch(ctx context.Context, ids []uint) (*BatchUpdateResult, error) {
-	bus, err := s.AcquireBatchBus()
-	if err != nil {
-		return nil, err
-	}
-	return s.RunNodesBatch(ctx, ids, bus)
-}
-
-func (s *SubscriptionService) RunNodesBatch(ctx context.Context, ids []uint, bus *ProgressBus) (*BatchUpdateResult, error) {
-	defer s.batchRunning.Store(false)
-
+func (s *SubscriptionService) runRefreshJob(ctx context.Context, ids []uint, bus *ProgressBus) {
 	targetIDs := ids
 	if len(targetIDs) == 0 {
 		subs, err := s.List()
@@ -134,7 +135,7 @@ func (s *SubscriptionService) RunNodesBatch(ctx context.Context, ids []uint, bus
 				Error:   err.Error(),
 				Message: "读取订阅列表失败",
 			}, true)
-			return nil, err
+			return
 		}
 		targetIDs = make([]uint, 0, len(subs))
 		for _, sub := range subs {
@@ -142,79 +143,110 @@ func (s *SubscriptionService) RunNodesBatch(ctx context.Context, ids []uint, bus
 		}
 	}
 
-	result := &BatchUpdateResult{Total: len(targetIDs)}
+	total := len(targetIDs)
+	var (
+		mu      sync.Mutex
+		success int
+		failed  int
+	)
 
-	prog := func(completed int, id uint, msg, errMsg string) {
+	progLocked := func(id uint, msg, errMsg string) {
 		bus.Publish(OperationProgress{
 			Type:      progressTypeSubscription,
 			Status:    "running",
-			Total:     result.Total,
-			Completed: completed,
-			Success:   result.Success,
-			Failed:    result.Failed,
+			Total:     total,
+			Completed: success + failed,
+			Success:   success,
+			Failed:    failed,
 			NodeID:    id,
 			Message:   msg,
 			Error:     errMsg,
 		}, false)
 	}
 
-	prog(0, 0, "开始更新订阅", "")
-	for i, id := range targetIDs {
+	progLocked(0, "开始更新订阅", "")
+
+	sem := make(chan struct{}, max(1, min(total, maxRefreshConcurrency)))
+	var wg sync.WaitGroup
+loop:
+	for _, id := range targetIDs {
 		if ctx.Err() != nil {
 			break
 		}
-		prog(i, id, "正在更新订阅", "")
-		if err := s.UpdateNodes(ctx, id); err != nil {
-			result.Failed++
-			prog(i+1, id, "订阅更新失败", err.Error())
-			continue
+		select {
+		case <-ctx.Done():
+			break loop
+		case sem <- struct{}{}:
 		}
-		result.Success++
-		prog(i+1, id, "订阅更新成功", "")
+		wg.Add(1)
+		go func(subID uint) {
+			defer func() { <-sem; wg.Done() }()
+			err := s.updateNodes(ctx, subID)
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil {
+				failed++
+				progLocked(subID, "订阅更新失败", err.Error())
+				return
+			}
+			success++
+			progLocked(subID, "订阅更新成功", "")
+		}(id)
 	}
+	wg.Wait()
 
 	finalStatus := "success"
-	if result.Failed > 0 && result.Success == 0 {
+	if failed > 0 && success == 0 {
 		finalStatus = "failed"
 	}
 	bus.Publish(OperationProgress{
 		Type:      progressTypeSubscription,
 		Status:    finalStatus,
-		Total:     result.Total,
-		Completed: result.Success + result.Failed,
-		Success:   result.Success,
-		Failed:    result.Failed,
+		Total:     total,
+		Completed: success + failed,
+		Success:   success,
+		Failed:    failed,
 		Message:   "订阅批量更新完成",
 	}, true)
-	return result, nil
 }
 
-func (s *SubscriptionService) UpdateNodes(ctx context.Context, id uint) error {
+func (s *SubscriptionService) updateNodes(ctx context.Context, id uint) error {
 	start := time.Now()
 
 	sub, err := s.Get(id)
 	if err != nil {
-		return s.fail(id, "获取订阅", err, start)
+		return s.fail(id, "获取订阅", err, 0, start)
 	}
 
-	body, err := s.fetchContent(ctx, sub.URL)
+	ifNoneMatch := ""
+	if sub.NodeCount > 0 {
+		ifNoneMatch = sub.ETag
+	}
+	fetchStart := time.Now()
+	body, etag, notModified, err := s.fetchContent(ctx, sub.URL, ifNoneMatch)
+	fetchMs := time.Since(fetchStart).Milliseconds()
 	if err != nil {
-		return s.fail(id, "拉取订阅", err, start)
+		return s.fail(id, "拉取订阅", err, fetchMs, start)
+	}
+	if notModified {
+		s.markSuccess(id, sub.Name, "内容未变更 (304)", fetchMs, start)
+		return nil
 	}
 
 	sum := sha256.Sum256(body)
 	hash := hex.EncodeToString(sum[:])
-	if sub.ContentHash == hash {
-		if count, _ := s.nodeRepo.CountBySubscription(id); count > 0 {
-			s.markSuccess(id, sub.Name, "内容未变更", start)
-			return nil
+	if sub.ContentHash == hash && sub.NodeCount > 0 {
+		if etag != "" && etag != sub.ETag {
+			_ = s.repo.SaveNodesAndContentHash(nil, id, hash, etag)
 		}
+		s.markSuccess(id, sub.Name, "内容未变更", fetchMs, start)
+		return nil
 	}
 
 	urls := subscription.CleanContent(string(body))
 	parsed, failed := subscription.ParseNodesWithDedup(urls)
 	if len(parsed) == 0 && len(urls) > 0 {
-		return s.fail(id, "解析订阅", fmt.Errorf("%d 个 URL 全部解析失败", len(urls)), start)
+		return s.fail(id, "解析订阅", fmt.Errorf("%d 个 URL 全部解析失败", len(urls)), fetchMs, start)
 	}
 
 	nodes := make([]*model.Node, 0, len(parsed))
@@ -223,39 +255,46 @@ func (s *SubscriptionService) UpdateNodes(ctx context.Context, id uint) error {
 	}
 	newNodes, err := s.filterNewNodes(nodes, id)
 	if err != nil {
-		return s.fail(id, "读取现有节点", err, start)
+		return s.fail(id, "读取现有节点", err, fetchMs, start)
 	}
 
-	if err := s.repo.SaveNodesAndContentHash(newNodes, id, hash); err != nil {
-		return s.fail(id, "写入节点", err, start)
+	if err := s.repo.SaveNodesAndContentHash(newNodes, id, hash, etag); err != nil {
+		return s.fail(id, "写入节点", err, fetchMs, start)
 	}
 
 	msg := fmt.Sprintf("完成: %d 解析, %d 新增", len(parsed), len(newNodes))
 	if failed > 0 {
 		msg += fmt.Sprintf(", %d 解析失败", failed)
 	}
-	s.markSuccess(id, sub.Name, msg, start)
+	s.markSuccess(id, sub.Name, msg, fetchMs, start)
 	return nil
 }
 
-func (s *SubscriptionService) fetchContent(ctx context.Context, url string) ([]byte, error) {
+func (s *SubscriptionService) fetchContent(ctx context.Context, url, ifNoneMatch string) (body []byte, etag string, notModified bool, err error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, err
+		return nil, "", false, err
+	}
+	if ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", ifNoneMatch)
 	}
 	resp, err := s.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("fetch subscription: do request: %w", err)
+		return nil, "", false, fmt.Errorf("fetch subscription: do request: %w", err)
 	}
 	defer resp.Body.Close()
+	etag = resp.Header.Get("ETag")
+	if resp.StatusCode == http.StatusNotModified {
+		return nil, etag, true, nil
+	}
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("fetch subscription failed: HTTP %d", resp.StatusCode)
+		return nil, "", false, fmt.Errorf("fetch subscription failed: HTTP %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(resp.Body)
+	body, err = io.ReadAll(io.LimitReader(resp.Body, 16<<20))
 	if err != nil {
-		return nil, fmt.Errorf("fetch subscription: read body: %w", err)
+		return nil, "", false, fmt.Errorf("fetch subscription: read body: %w", err)
 	}
-	return body, nil
+	return body, etag, false, nil
 }
 
 func (s *SubscriptionService) updateSyncStatus(id uint, status string, syncedAt *time.Time) {
@@ -270,15 +309,9 @@ func (s *SubscriptionService) filterNewNodes(nodes []*model.Node, subscriptionID
 		return nil, err
 	}
 	var newNodes []*model.Node
-	batchKeys := make(map[string]struct{}, len(nodes))
 	for _, node := range nodes {
 		node.SubscriptionID = subscriptionID
-		key := node.IdentityKey()
-		if _, duplicated := batchKeys[key]; duplicated {
-			continue
-		}
-		batchKeys[key] = struct{}{}
-		if _, exists := existingKeys[key]; exists {
+		if _, exists := existingKeys[node.IdentityKey()]; exists {
 			continue
 		}
 		newNodes = append(newNodes, node)

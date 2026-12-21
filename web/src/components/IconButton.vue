@@ -13,7 +13,7 @@ import { TOOLTIP_SHOW_AFTER_MS } from '@/constants'
 
 defineOptions({ inheritAttrs: false })
 
-type ButtonTone = 'default' | 'primary' | 'danger' | 'success' | 'muted'
+type ButtonTone = 'default' | 'primary' | 'warning' | 'danger' | 'success' | 'muted'
 
 const props = withDefaults(defineProps<{
   tooltip?: string
@@ -33,6 +33,7 @@ const attrs = useAttrs()
 const toneStyles: Record<ButtonTone, Record<string, string>> = {
   default: {},
   primary: { '--ib-color': 'var(--primary)', '--ib-hover-bg': 'var(--primary-light)' },
+  warning: { '--ib-color': 'var(--warning)', '--ib-hover-bg': 'var(--warning-light)' },
   danger: { '--ib-color': 'var(--danger)', '--ib-hover-bg': 'var(--danger-light)' },
   success: { '--ib-color': 'var(--success)', '--ib-hover-bg': 'var(--success-light)' },
   muted: { '--ib-color': 'var(--text-secondary)', '--ib-hover-bg': 'var(--bg-hover)' }

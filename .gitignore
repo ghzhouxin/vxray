@@ -4,6 +4,8 @@ node_modules/
 # Build
 dist/
 output/
+server/cmd/webdist/*
+!server/cmd/webdist/.gitkeep
 *.exe
 *.exe~
 *.dll

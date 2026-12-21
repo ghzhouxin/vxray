@@ -38,6 +38,5 @@ scripts/dev.sh logs # 查看vxray服务日志
 - 运行本地编译后的后端二进制
 - 调试 service 会注入：
   - `VXRAY_HOME=~/.vxray-dev`
-  - `VXRAY_WEB_ROOT=web/dist`
-  - `VXRAY_XRAY_BINARY=/opt/homebrew/bin/xray`
   - `VXRAY_SERVER_PORT=10888`
+  - `VXRAY_XRAY_API_PORT=12890`

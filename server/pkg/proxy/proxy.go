@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 )
 
@@ -23,6 +24,7 @@ type Options struct {
 }
 
 type Manager struct {
+	mu           sync.Mutex
 	enabled      atomic.Bool
 	defaults     ProxySettings
 	portProvider func() (int, int)
@@ -65,6 +67,9 @@ func (m *Manager) Toggle(enable bool) (string, error) {
 	if runtime.GOOS != "darwin" {
 		return "", fmt.Errorf("system proxy only supported on macOS")
 	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
 
 	settings := m.currentSettings()
 	if enable && settings.HTTPPort <= 0 && settings.SOCKSPort <= 0 {

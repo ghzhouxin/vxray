@@ -11,7 +11,15 @@ import (
 	"strings"
 )
 
-var errDecodeFailed = errors.New("base64 decode failed")
+var (
+	errDecodeFailed = errors.New("base64 decode failed")
+	base64Decoders  = []*base64.Encoding{
+		base64.StdEncoding,
+		base64.URLEncoding,
+		base64.RawStdEncoding,
+		base64.RawURLEncoding,
+	}
+)
 
 func DecodeBase64(encoded string) ([]byte, error) {
 	encoded = strings.TrimSpace(encoded)
@@ -22,19 +30,8 @@ func DecodeBase64(encoded string) ([]byte, error) {
 		return r
 	}, encoded)
 
-	decoders := []struct {
-		name string
-		enc  *base64.Encoding
-	}{
-		{"std", base64.StdEncoding},
-		{"url", base64.URLEncoding},
-		{"rawstd", base64.RawStdEncoding},
-		{"rawurl", base64.RawURLEncoding},
-	}
-
-	for _, d := range decoders {
-		result, err := d.enc.DecodeString(encoded)
-		if err == nil {
+	for _, enc := range base64Decoders {
+		if result, err := enc.DecodeString(encoded); err == nil {
 			return result, nil
 		}
 	}

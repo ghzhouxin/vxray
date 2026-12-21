@@ -26,17 +26,6 @@ var defaultRules = []string{
 	"MATCH,Proxy",                     // 其余（墙外）走代理
 }
 
-// ClashNodeData 是 Clash 配置生成所需的节点数据。
-type ClashNodeData struct {
-	Name        string
-	Protocol    string
-	Address     string
-	Port        int
-	RawConfig   types.Map
-	Transport   types.Transport
-	IdentityKey string
-}
-
 type config struct {
 	Port              int      `yaml:"port"`
 	SocksPort         int      `yaml:"socks-port"`
@@ -57,18 +46,21 @@ type group struct {
 	Proxies []string `yaml:"proxies,omitempty"`
 }
 
-func GenerateConfig(nodes []ClashNodeData) ([]byte, error) {
+func GenerateConfig(nodes []*types.ParsedNode) ([]byte, error) {
 	proxies := make([]any, 0, len(nodes))
 	proxyNames := make([]string, 0, len(nodes))
 	// 预占代理组名，避免节点名与组名冲突导致 Clash 校验失败。
 	seen := map[string]struct{}{"Proxy": {}}
 
 	for _, node := range nodes {
+		if node == nil {
+			continue
+		}
 		proxy, err := nodeToProxy(node)
 		if err != nil {
 			continue
 		}
-		name := uniqueName(node.Name, node.IdentityKey, seen)
+		name := uniqueName(node.Name, node.IdentityKey(), seen)
 		proxy["name"] = name
 		proxies = append(proxies, proxy)
 		proxyNames = append(proxyNames, name)
@@ -144,7 +136,7 @@ var protocolBuilders = map[string]protocolBuilder{
 	},
 }
 
-func nodeToProxy(node ClashNodeData) (map[string]any, error) {
+func nodeToProxy(node *types.ParsedNode) (map[string]any, error) {
 	b, ok := protocolBuilders[node.Protocol]
 	if !ok {
 		return nil, fmt.Errorf("unsupported protocol: %s", node.Protocol)
@@ -218,8 +210,16 @@ func applyNetwork(proxy map[string]any, t types.Transport) {
 	proxy["network"] = t.Network
 	switch t.Network {
 	case types.NetworkWS, types.NetworkHTTPUpgrade:
+		proxy["network"] = types.NetworkWS
+		opts := map[string]any{}
 		if t.WebSocket != nil {
-			proxy["ws-opts"] = buildWSOptsFromTransport(t.WebSocket)
+			opts = buildWSOptsFromTransport(t.WebSocket)
+		}
+		if t.Network == types.NetworkHTTPUpgrade {
+			opts["v2ray-http-upgrade"] = true
+		}
+		if len(opts) > 0 {
+			proxy["ws-opts"] = opts
 		}
 	case types.NetworkGRPC:
 		if t.GRPC != nil {

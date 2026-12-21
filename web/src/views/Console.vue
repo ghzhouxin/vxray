@@ -28,7 +28,7 @@
         <span class="task-progress">{{ formatTaskNumber(activeTaskStatus.completed, activeTaskStatus.total) }}<span class="sep">/</span>{{ formatTaskNumber(activeTaskStatus.total, activeTaskStatus.total) }}</span>
         <span class="task-metric success">可用 {{ formatTaskNumber(activeTaskStatus.available, activeTaskStatus.total) }}</span>
         <span class="task-metric failed">失败 {{ formatTaskNumber(activeTaskStatus.failed, activeTaskStatus.total) }}</span>
-        <button v-if="operationStore.type === 'node_speedtest'" type="button" class="vx-mini-btn danger task-cancel-btn" @click="cancelSpeedTest">取消</button>
+        <button v-if="operationStore.type === 'node_speedtest'" type="button" class="vx-mini-btn danger task-cancel-btn" @click="operationStore.cancelSpeedTest()">取消</button>
       </div>
       <div class="header-right">
         <div class="summary-strip" title="点击按节点延迟状态筛选">
@@ -48,112 +48,46 @@
           ref="headerLogBtnRef"
           type="button"
           class="header-log-btn"
-          :class="{ active: !logsCollapsed }"
+          :class="{ active: !logStore.collapsed }"
           title="日志面板 (Alt+G)"
           @click="toggleLogs"
         >
           <el-icon><Tickets /></el-icon>
           <span>日志</span>
-          <i v-if="hasUnreadError" class="unread-dot" title="有新的错误日志" />
+          <i v-if="logStore.hasUnreadError" class="unread-dot" title="有新的错误日志" />
         </button>
       </div>
     </header>
 
     <main class="console-main">
-      <ControlPanel
-        ref="controlPanelRef"
-        :speed-test-disabled="autoSpeedTestPending"
-        :batch-loading="batchWebsiteSpeedTestLoading"
-        :batch-progress="batchWebsiteSpeedTestProgress"
-        @toggle-power="handlePowerToggle"
-        @toggle-proxy="handleProxyToggle"
-        @toggle-tun="handleTunToggle"
-        @change-routing-mode="handleRoutingModeChange"
-        @speed-test="runWebsiteSpeedTest"
-        @batch-website-speed-test="runBatchWebsiteSpeedTest"
-        @cancel-batch-website-speed-test="cancelBatchWebsiteSpeedTest"
-        @open-speedtest-targets="openModal('speedTestTargets')"
-        @open-subscriptions="openModal('subscriptions')"
-        @open-xray-config="openXrayConfigModal"
-        @open-settings="openSettingsModal"
-        @open-runtime="openRuntimeModal"
-      />
+      <ControlPanel ref="controlPanelRef" />
 
-      <div class="work-pane" :style="{ paddingBottom: logsCollapsed ? '0px' : `${logPanelHeight}px` }">
-        <NodeToolbar
-          ref="nodeToolbarRef"
-          :subscription-updating="batchUpdating"
-          :delete-loading="deletingFailedNodes"
-          @update-all-subscriptions="handleUpdateAllSubscriptions"
-          @speed-test-retest="handleRetestTimeout"
-          @speed-test-available="handleSpeedTestAvailable"
-          @delete-timeout="handleDeleteFailed"
-        />
+      <div class="work-pane" :style="{ paddingBottom: logStore.collapsed ? '0px' : `${logStore.height}px` }">
+        <NodeToolbar ref="nodeToolbarRef" />
         <NodeTable
           ref="nodeTableRef"
-          :nodes="nodeStore.nodes"
-          :loading="nodeStore.loading"
-          :loading-more="nodeStore.loadingMore"
-          :has-more="nodeStore.hasMore"
-          @use-node="handleUseNode"
-          @speed-test-node="handleNodeSpeedTest"
-          @delete-node="handleDeleteNode"
           @show-detail="openNodeDetail"
-          @load-more="nodeStore.loadMoreNodes"
         />
       </div>
     </main>
 
     <LogPanel
       ref="logPanelRef"
-      v-model:collapsed="logsCollapsed"
-      v-model:height="logPanelHeight"
-      v-model:view="logView"
-      v-model:route-filter="logRouteFilter"
-      v-model:keyword="logKeyword"
-      v-model:expanded-id="logExpandedId"
-      :logs="logs"
-      :access-logs="accessLogs"
-      :buffered-count="logBufferedCount"
-      :loading="logLoading"
-      :has-more="logHasMore"
-      @update:inspect-history="v => logInspectHistory = v"
-      @jump-latest="flushBufferedLogs"
       @copy-diagnostic="copyDiagnosticSnapshot"
-      @clear="clearLogs"
-      @load-more="loadMoreLogs"
     />
 
-    <SubscriptionManagerDialog
-      v-model="subscriptionsVisible"
-      :updating-id="updatingSubscriptionId"
-      :updating-all="batchUpdating"
-      :submitting="submitLoading"
-      @submit="handleSubmitSubscription"
-      @update-subscription="handleUpdateSubscription"
-      @update-all="handleUpdateAllSubscriptions"
-      @delete-subscription="handleDeleteSubscription"
-    />
+    <SubscriptionManagerDialog v-model="subscriptionsVisible" />
 
-    <SystemSettingsDialog
-      v-model="settingsVisible"
-      @save="handleSaveUserSettings"
-    />
+    <SystemSettingsDialog v-model="settingsVisible" />
 
-    <SpeedTestTargetsDialog
-      v-model="speedTestTargetsVisible"
-    />
+    <SpeedTestTargetsDialog v-model="speedTestTargetsVisible" />
 
     <XrayConfigDialog
       v-model="xrayConfigVisible"
-      @save="handleSaveXrayConfig"
+      @saved="runtimeStore.refreshConsole()"
     />
 
-    <RuntimeDialog
-      v-model="runtimeVisible"
-      :system-meta="settingsStore.systemMeta"
-      :ports="runtimePorts"
-    />
+    <RuntimeDialog v-model="runtimeVisible" />
 
     <NodeDetailDialog
       v-model="nodeDetailVisible"
@@ -170,12 +104,12 @@ import ControlPanel from '@/components/console/ControlPanel.vue'
 import LogPanel from '@/components/console/LogPanel.vue'
 import NodeTable from '@/components/console/NodeTable.vue'
 import NodeToolbar from '@/components/console/NodeToolbar.vue'
-import { useNodeStore, useOperationStore, useSettingsStore, useTunStore, useXrayStore } from '@/stores'
-import { useConsoleHandlers, useConsoleLogs, useConsoleRefresh, useModalState, useNodeActions, useSpeedTest, useSubscriptionManager, useWebsiteSpeedTest } from '@/composables'
+import { useLogStore, useNodeStore, useOperationStore, useRuntimeStore, useSettingsStore, useSubscriptionStore } from '@/stores'
+import { useModalState } from '@/composables'
 import { API_BASE_URL } from '@/constants'
 import { copyText } from '@/utils/clipboard'
 import { handleError, setLogJumpHandler } from '@/utils/message'
-import type { AccessLog, Log, Node, NodeLatencyStatus, XrayStatusResponse } from '@/types'
+import type { AccessLog, Log, Node, NodeLatencyStatus, RuntimeStatus } from '@/types'
 
 const NodeDetailDialog = defineAsyncComponent(() => import('@/components/console/NodeDetailDialog.vue'))
 const RuntimeDialog = defineAsyncComponent(() => import('@/components/console/RuntimeDialog.vue'))
@@ -184,10 +118,11 @@ const SubscriptionManagerDialog = defineAsyncComponent(() => import('@/component
 const SystemSettingsDialog = defineAsyncComponent(() => import('@/components/console/SystemSettingsDialog.vue'))
 const XrayConfigDialog = defineAsyncComponent(() => import('@/components/console/XrayConfigDialog.vue'))
 
-const xrayStore = useXrayStore()
-const tunStore = useTunStore()
+const runtimeStore = useRuntimeStore()
+const logStore = useLogStore()
 const nodeStore = useNodeStore()
 const settingsStore = useSettingsStore()
+const subscriptionStore = useSubscriptionStore()
 const operationStore = useOperationStore()
 
 const controlPanelRef = ref()
@@ -195,40 +130,19 @@ const nodeToolbarRef = ref()
 const nodeTableRef = ref()
 const logPanelRef = ref()
 const headerLogBtnRef = ref<HTMLElement>()
-const logPanelHeight = ref(260)
 
-const {
-  collapsed: logsCollapsed,
-  view: logView,
-  routeFilter: logRouteFilter,
-  keyword: logKeyword,
-  logs,
-  accessLogs,
-  bufferedCount: logBufferedCount,
-  loading: logLoading,
-  hasMore: logHasMore,
-  inspectHistory: logInspectHistory,
-  expandedId: logExpandedId,
-  hasUnreadError,
-  pushLogs,
-  pushAccessLog,
-  loadMore: loadMoreLogs,
-  flushBufferedLogs,
-  clearLogs,
-  openToLatestError,
-  handleConsoleClick
-} = useConsoleLogs(() => [
-  controlPanelRef.value?.$el,
-  nodeToolbarRef.value?.$el,
-  nodeTableRef.value?.$el,
-  logPanelRef.value?.$el,
-  headerLogBtnRef.value
-].filter((el): el is HTMLElement => Boolean(el)))
-
-const {
-  nodeSummary, runtimePorts,
-  refreshConsole, refreshNodes, refreshConsoleAndNodes
-} = useConsoleRefresh()
+function handleConsoleClick(event: MouseEvent) {
+  if (logStore.collapsed) return
+  const target = event.target as HTMLElement | null
+  const safeEls = [
+    controlPanelRef.value?.$el,
+    nodeToolbarRef.value?.$el,
+    nodeTableRef.value?.$el,
+    logPanelRef.value?.$el,
+    headerLogBtnRef.value
+  ].filter((el): el is HTMLElement => Boolean(el))
+  if (target && !safeEls.some(el => el.contains(target))) logStore.collapsed = true
+}
 
 type SummaryFilterKey = 'all' | NodeLatencyStatus
 const activeLatencyFilter = computed<SummaryFilterKey>(() => {
@@ -236,69 +150,34 @@ const activeLatencyFilter = computed<SummaryFilterKey>(() => {
   return statuses?.length === 1 ? statuses[0] : 'all'
 })
 const summarySegments = computed<{ key: SummaryFilterKey; label: string; value: number; tone?: string }[]>(() => [
-  { key: 'all', label: '全部', value: nodeSummary.all },
-  { key: 'available', label: '可用', value: nodeSummary.available, tone: 'success' },
-  { key: 'pending', label: '待测', value: nodeSummary.pending, tone: 'warning' },
-  { key: 'timeout', label: '超时', value: nodeSummary.timeout, tone: 'error' }
+  { key: 'all', label: '全部', value: nodeStore.summary.all },
+  { key: 'available', label: '可用', value: nodeStore.summary.available, tone: 'success' },
+  { key: 'pending', label: '待测', value: nodeStore.summary.pending, tone: 'warning' },
+  { key: 'timeout', label: '超时', value: nodeStore.summary.timeout, tone: 'error' }
 ])
 function selectLatencyFilter(key: SummaryFilterKey) {
   nodeStore.filter.latencyStatuses = key === 'all' ? undefined : [key]
 }
 
-const refreshContext = { refreshConsole, refreshConsoleAndNodes }
-
-const {
-  speedTestTaskStatus,
-  autoSpeedTestPending,
-  handleRetestTimeout, handleSpeedTestAvailable, handleNodeSpeedTest, cancelSpeedTest,
-  triggerAutoSpeedTest,
-  syncRuntimeSpeedTest, cleanup: cleanupSpeedTest
-} = useSpeedTest(refreshContext)
-
 const activeTaskStatus = computed(() => {
   const active = operationStore.active
   if (!active || active.status !== 'running') return null
-  if (active.type === 'subscription_update') {
-    return {
-      title: '订阅同步',
-      completed: active.completed,
-      total: active.total || 1,
-      available: active.success,
-      failed: active.failed,
-    }
+  return {
+    title: active.type === 'subscription_update' ? '订阅同步' : '节点测速',
+    completed: active.completed,
+    total: active.type === 'subscription_update' ? (active.total || 1) : active.total,
+    available: active.success,
+    failed: active.failed
   }
-  return speedTestTaskStatus.value
 })
 
 const {
-  batchWebsiteSpeedTestLoading, batchWebsiteSpeedTestProgress,
-  runWebsiteSpeedTest, runBatchWebsiteSpeedTest, cancelBatchWebsiteSpeedTest
-} = useWebsiteSpeedTest(refreshContext)
-
-const {
-  updatingSubscriptionId, batchUpdating, submitLoading,
-  handleSubmitSubscription,
-  handleUpdateSubscription, handleUpdateAllSubscriptions,
-  handleDeleteSubscription
-} = useSubscriptionManager(refreshContext)
-
-const { deletingFailedNodes, handleUseNode, handleDeleteNode, handleDeleteFailed } = useNodeActions({
-  refreshContext,
-  onNodeActivated: triggerAutoSpeedTest
-})
-
-const {
+  hasOpenModal,
   subscriptionsVisible, settingsVisible, xrayConfigVisible, runtimeVisible, nodeDetailVisible,
   speedTestTargetsVisible, openModal
 } = useModalState()
 
 const selectedNode = ref<Node | null>(null)
-
-const {
-  handlePowerToggle, handleProxyToggle, handleTunToggle, handleRoutingModeChange,
-  openSettingsModal, openRuntimeModal, openXrayConfigModal,
-  handleSaveUserSettings, handleSaveXrayConfig
-} = useConsoleHandlers({ refreshContext, openModal })
 
 function formatTaskNumber(value: number, total: number) {
   if (!total) return '--'
@@ -306,11 +185,17 @@ function formatTaskNumber(value: number, total: number) {
 }
 
 function toggleLogs() {
-  logsCollapsed.value = !logsCollapsed.value
+  logStore.collapsed = !logStore.collapsed
+}
+
+function isEditableTarget(target: EventTarget | null) {
+  if (!(target instanceof HTMLElement)) return false
+  return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target.isContentEditable
 }
 
 const matchKey = (code: string) => (e: KeyboardEvent) => e.altKey && e.code === code
 const onKey = (fn: () => void, disabled?: () => boolean) => (e: KeyboardEvent) => {
+  if (hasOpenModal.value || isEditableTarget(e.target)) return
   e.preventDefault()
   if (disabled?.()) return
   fn()
@@ -318,22 +203,20 @@ const onKey = (fn: () => void, disabled?: () => boolean) => (e: KeyboardEvent) =
 
 onKeyStroke(matchKey('KeyG'), onKey(toggleLogs))
 onKeyStroke('Escape', e => {
-  if (logsCollapsed.value) return
-  if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
-  logsCollapsed.value = true
+  if (hasOpenModal.value || logStore.collapsed || isEditableTarget(e.target)) return
+  logStore.collapsed = true
 })
-onKeyStroke(matchKey('KeyT'), onKey(handleRetestTimeout, () => operationStore.running))
+onKeyStroke(matchKey('KeyT'), onKey(operationStore.retestTimeout, () => operationStore.running))
 onKeyStroke(matchKey('KeyR'), onKey(
-  () => batchWebsiteSpeedTestLoading.value ? cancelBatchWebsiteSpeedTest() : runBatchWebsiteSpeedTest(),
-  () => xrayStore.websiteSpeedTestLoading || autoSpeedTestPending.value
+  () => operationStore.autoLoading ? operationStore.cancelAutoWebsiteSpeedTest() : operationStore.runAutoWebsiteSpeedTest(),
+  () => operationStore.websiteLoading
 ))
-onKeyStroke(matchKey('KeyV'), onKey(handleSpeedTestAvailable, () => operationStore.running))
-onKeyStroke(matchKey('KeyD'), onKey(handleDeleteFailed, () => deletingFailedNodes.value || operationStore.running))
-onKeyStroke(matchKey('KeyS'), onKey(handleUpdateAllSubscriptions, () => batchUpdating.value || operationStore.running))
+onKeyStroke(matchKey('KeyV'), onKey(operationStore.testAvailable, () => operationStore.running))
+onKeyStroke(matchKey('KeyD'), onKey(() => nodeStore.removeFailedNodes(), () => nodeStore.deletingFailed || operationStore.running))
+onKeyStroke(matchKey('KeyS'), onKey(() => subscriptionStore.refreshSubscriptions(), () => subscriptionStore.batchUpdating || operationStore.running))
 
 async function loadPageData() {
-  await refreshConsole()
-  await Promise.all([refreshNodes(), settingsStore.fetchConfigView()])
+  await Promise.all([runtimeStore.refreshConsole(), nodeStore.fetchNodes(), settingsStore.fetchConfigView()])
 }
 
 function openNodeDetail(node: Node) { selectedNode.value = node; openModal('nodeDetail') }
@@ -342,22 +225,22 @@ const serverOffline = ref(false)
 let runtimeEventSource: EventSource | null = null
 
 async function copyDiagnosticSnapshot() {
-  const modeText = !xrayStore.isRunning
+  const modeText = !runtimeStore.isRunning
     ? '已停止'
-    : `${tunStore.isEnabled ? 'TUN' : '用户态'} / ${xrayStore.routingMode}`
+    : `${runtimeStore.isTunEnabled ? 'TUN' : '用户态'} / ${runtimeStore.routingMode}`
   const header = [
     '### VXRay 诊断快照',
-    `- Xray 版本: ${xrayStore.xrayVersion || '-'} | 状态: ${modeText} | 端口: HTTP ${runtimePorts.http || '-'} / SOCKS ${runtimePorts.socks || '-'}`,
-    `- 节点统计: 全部 ${nodeSummary.all} / 可用 ${nodeSummary.available} / 待测 ${nodeSummary.pending} / 超时 ${nodeSummary.timeout}`
+    `- Xray 版本: ${runtimeStore.xrayVersion || '-'} | 状态: ${modeText} | 端口: HTTP ${runtimeStore.ports.http || '-'} / SOCKS ${runtimeStore.ports.socks || '-'}`,
+    `- 节点统计: 全部 ${nodeStore.summary.all} / 可用 ${nodeStore.summary.available} / 待测 ${nodeStore.summary.pending} / 超时 ${nodeStore.summary.timeout}`
   ]
-  const body = logView.value === 'traffic'
+  const body = logStore.view === 'traffic'
     ? [
-        `- 最近流量路由 (${Math.min(accessLogs.value.length, 30)} 条):`,
-        ...accessLogs.value.slice(0, 30).map(l => `  - [${l.created_at}] [${l.rejected ? 'REJECT' : l.outbound.toUpperCase()}] [${l.inbound || '-'}] ${l.target}`)
+        `- 最近流量路由 (${Math.min(logStore.accessLogs.length, 30)} 条):`,
+        ...logStore.accessLogs.slice(0, 30).map(l => `  - [${l.created_at}] [${l.rejected ? 'REJECT' : l.outbound.toUpperCase()}] [${l.inbound || '-'}] ${l.target}`)
       ]
     : [
-        `- 最近日志 (${Math.min(logs.value.length, 30)} 条):`,
-        ...logs.value.slice(0, 30).map(l => `  - [${l.created_at}] [${l.level}] [${l.tag}] ${l.message}${l.detail ? ` ${l.detail}` : ''}`)
+        `- 最近日志 (${Math.min(logStore.logs.length, 30)} 条):`,
+        ...logStore.logs.slice(0, 30).map(l => `  - [${l.created_at}] [${l.level}] [${l.tag}] ${l.message}${l.detail ? ` ${l.detail}` : ''}`)
       ]
   await copyText([...header, ...body].join('\n'), '已复制诊断快照', '复制诊断快照失败')
 }
@@ -365,7 +248,7 @@ async function copyDiagnosticSnapshot() {
 function markOnline() {
   if (!serverOffline.value) return
   serverOffline.value = false
-  refreshConsole().catch(() => {})
+  runtimeStore.refreshConsole().catch(() => {})
 }
 
 function connectRuntimeEvents() {
@@ -375,34 +258,23 @@ function connectRuntimeEvents() {
   es.onerror = () => {
     serverOffline.value = true
   }
-  es.addEventListener('runtime', ev => {
-    try {
-      const data = JSON.parse((ev as MessageEvent).data) as XrayStatusResponse
-      markOnline()
-      xrayStore.applyRuntimeStatus(data)
-      syncRuntimeSpeedTest(data.speed_test)
-    } catch {
-      // ignore malformed SSE payload
-    }
+  const onSSE = <T>(event: string, handler: (data: T) => void) => {
+    es.addEventListener(event, ev => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data) as T
+        markOnline()
+        handler(data)
+      } catch {
+        // ignore malformed SSE payload
+      }
+    })
+  }
+  onSSE<RuntimeStatus>('runtime', data => {
+    runtimeStore.applyRuntime(data)
+    operationStore.syncRuntimeSpeedTest(data.speed_test)
   })
-  es.addEventListener('logs', ev => {
-    try {
-      const batch = JSON.parse((ev as MessageEvent).data) as Log[]
-      markOnline()
-      pushLogs(batch)
-    } catch {
-      // ignore malformed SSE payload
-    }
-  })
-  es.addEventListener('access', ev => {
-    try {
-      const entry = JSON.parse((ev as MessageEvent).data) as AccessLog
-      markOnline()
-      pushAccessLog(entry)
-    } catch {
-      // ignore malformed SSE payload
-    }
-  })
+  onSSE<Log[]>('logs', logStore.pushLogs)
+  onSSE<AccessLog>('access', logStore.pushAccessLog)
   runtimeEventSource = es
 }
 
@@ -412,12 +284,16 @@ function disconnectRuntimeEvents() {
 }
 
 function handleVisibilityChange() {
-  if (document.hidden) disconnectRuntimeEvents()
-  else connectRuntimeEvents()
+  if (document.hidden) {
+    disconnectRuntimeEvents()
+  } else {
+    connectRuntimeEvents()
+    runtimeStore.refreshConsole().catch(() => {})
+  }
 }
 
 onMounted(() => {
-  setLogJumpHandler(openToLatestError)
+  setLogJumpHandler(logStore.openToLatestError)
   loadPageData().catch(e => handleError(e, '加载主页面数据失败'))
   connectRuntimeEvents()
   document.addEventListener('visibilitychange', handleVisibilityChange)
@@ -426,7 +302,7 @@ onBeforeUnmount(() => {
   setLogJumpHandler(null)
   document.removeEventListener('visibilitychange', handleVisibilityChange)
   disconnectRuntimeEvents()
-  cleanupSpeedTest()
+  operationStore.cleanup()
 })
 </script>
 

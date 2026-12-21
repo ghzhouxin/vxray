@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"sync"
 )
 
@@ -9,7 +10,6 @@ import (
 type OperationProgress struct {
 	Type      string `json:"type"`
 	Status    string `json:"status"`
-	Stage     string `json:"stage"`
 	Total     int    `json:"total"`
 	Completed int    `json:"completed"`
 	Success   int    `json:"success"`
@@ -87,7 +87,7 @@ func (b *ProgressBus) Publish(p OperationProgress, terminal bool) {
 		}
 	}
 	if terminal {
-		b.subscribers = make(map[chan OperationProgress]struct{})
+		clear(b.subscribers)
 	}
 }
 
@@ -146,6 +146,39 @@ func (s *TaskSlot) TryStart(parent context.Context, initial *OperationProgress) 
 	return ctx, cancel, bus, true
 }
 
+// Run 尝试占用任务槽并在后台协程执行 fn，统一接管结束清理与 panic 恢复。
+func (s *TaskSlot) Run(
+	parent context.Context,
+	progressType, panicTitle string,
+	logger *TaggedLogger,
+	initial *OperationProgress,
+	fn func(ctx context.Context, bus *ProgressBus),
+) (*ProgressBus, bool) {
+	ctx, cancel, bus, ok := s.TryStart(parent, initial)
+	if !ok {
+		return nil, false
+	}
+	go func() {
+		defer func() {
+			s.Finish(bus, cancel)
+			if r := recover(); r != nil {
+				msg := fmt.Sprintf("%s: %v", panicTitle, r)
+				if logger != nil {
+					logger.Error(panicTitle, map[string]any{"error": msg})
+				}
+				bus.Publish(OperationProgress{
+					Type:    progressType,
+					Status:  "failed",
+					Error:   msg,
+					Message: panicTitle,
+				}, true)
+			}
+		}()
+		fn(ctx, bus)
+	}()
+	return bus, true
+}
+
 func (s *TaskSlot) Finish(bus *ProgressBus, cancel context.CancelFunc) {
 	cancel()
 	s.mu.Lock()
@@ -167,12 +200,6 @@ func (s *TaskSlot) Cancel() bool {
 	return false
 }
 
-func (s *TaskSlot) IsRunning() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.bus != nil && s.bus.IsRunning()
-}
-
 func (s *TaskSlot) ActiveProgress() *OperationProgress {
 	s.mu.Lock()
 	bus := s.bus
@@ -181,16 +208,4 @@ func (s *TaskSlot) ActiveProgress() *OperationProgress {
 		return nil
 	}
 	return bus.Last()
-}
-
-func (s *TaskSlot) Subscribe() (<-chan OperationProgress, func()) {
-	s.mu.Lock()
-	bus := s.bus
-	s.mu.Unlock()
-	if bus == nil {
-		ch := make(chan OperationProgress)
-		close(ch)
-		return ch, func() {}
-	}
-	return bus.Subscribe()
 }

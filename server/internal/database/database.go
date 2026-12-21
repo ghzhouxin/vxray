@@ -52,15 +52,9 @@ func Close(db *gorm.DB) error {
 	if db == nil {
 		return nil
 	}
-
 	sqlDB, err := db.DB()
 	if err != nil {
 		return fmt.Errorf("get sql db: %w", err)
 	}
-
-	if sqlDB == nil {
-		return nil
-	}
-
 	return sqlDB.Close()
 }

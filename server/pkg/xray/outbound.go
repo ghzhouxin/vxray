@@ -139,15 +139,19 @@ func fillStreamSettings(ss types.Map, t types.Transport) {
 	switch t.Network {
 	case types.NetworkWS, types.NetworkHTTPUpgrade:
 		if t.WebSocket != nil {
-			ws := types.Map{}
+			opts := types.Map{}
 			if t.WebSocket.Path != "" {
-				ws["path"] = t.WebSocket.Path
+				opts["path"] = t.WebSocket.Path
 			}
 			if t.WebSocket.Host != "" {
-				ws["host"] = t.WebSocket.Host // 顶层 host（xray v26 格式）
+				opts["host"] = t.WebSocket.Host // 顶层 host（xray v26 格式）
 			}
-			if len(ws) > 0 {
-				ss["wsSettings"] = ws
+			if len(opts) > 0 {
+				if t.Network == types.NetworkHTTPUpgrade {
+					ss["httpupgradeSettings"] = opts
+				} else {
+					ss["wsSettings"] = opts
+				}
 			}
 		}
 	case types.NetworkGRPC:

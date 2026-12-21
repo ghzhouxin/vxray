@@ -18,7 +18,7 @@ import { DIALOG_WIDTH_DEFAULT } from '@/constants'
 
 defineOptions({ inheritAttrs: false })
 
-const props = withDefaults(defineProps<{
+withDefaults(defineProps<{
   modelValue: boolean
   title: string
   width?: string

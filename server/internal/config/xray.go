@@ -1,8 +1,8 @@
 package config
 
 import (
+	"cmp"
 	"embed"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -42,27 +42,19 @@ func (s *State) XrayConfigContent() (string, error) {
 }
 
 func (s *State) DefaultXrayConfigContent() (string, error) {
-	cfg, err := loadDefaultXrayConfig()
+	data, err := readDefaultXrayConfig()
 	if err != nil {
 		return "", err
-	}
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return "", fmt.Errorf("marshal default xray config: %w", err)
 	}
 	return string(data), nil
 }
 
-func loadDefaultXrayConfig() (map[string]any, error) {
+func readDefaultXrayConfig() ([]byte, error) {
 	data, err := embedded.ReadFile("xray.config.default.json")
 	if err != nil {
 		return nil, fmt.Errorf("read embedded xray config: %w", err)
 	}
-	var result map[string]any
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, err
-	}
-	return result, nil
+	return data, nil
 }
 
 type XrayPorts struct {
@@ -116,10 +108,7 @@ func IsValidRoutingMode(mode string) bool {
 func (s *State) RoutingMode() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if s.routingMode == "" {
-		return RoutingModeRule
-	}
-	return s.routingMode
+	return cmp.Or(s.routingMode, RoutingModeRule)
 }
 
 func (s *State) SetRoutingMode(mode string) error {
@@ -149,10 +138,7 @@ func (s *State) GeoUpdateURL() (geoIP, geoSite string, ok bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	sourceName := s.settings.Geo.SelectedSource
-	if sourceName == "" {
-		sourceName = "loyalsoldier"
-	}
+	sourceName := cmp.Or(s.settings.Geo.SelectedSource, "loyalsoldier")
 	source, exists := s.system.Assets.GeoSources[sourceName]
 	if !exists {
 		return "", "", false
@@ -166,10 +152,9 @@ func (s *State) ensureXrayConfig() error {
 		return fmt.Errorf("xray binary not found: %w", err)
 	}
 
-	path := system.Paths.XrayConfigPath
-	data, err := embedded.ReadFile("xray.config.default.json")
+	data, err := readDefaultXrayConfig()
 	if err != nil {
-		return fmt.Errorf("read embedded xray config: %w", err)
+		return err
 	}
-	return utils.EnsureFile(path, data)
+	return utils.EnsureFile(system.Paths.XrayConfigPath, data)
 }

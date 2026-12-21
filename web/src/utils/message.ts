@@ -1,12 +1,11 @@
 import { h } from 'vue'
-import { AxiosError } from 'axios'
 import { MESSAGE_DURATION } from '@/constants'
 import { ElMessage, type MessageHandler } from 'element-plus'
-import { SSERequestError } from './sse'
+import { RequestError } from './request'
 
 const ERROR_DURATION = 6000
 
-export interface ToastAction {
+interface ToastAction {
   actionLabel?: string
   onAction?: () => void
 }
@@ -76,11 +75,7 @@ export const handleError = (error: unknown, defaultMsg = '操作失败') => {
   let message: string
   let status: number | undefined
 
-  if (error instanceof AxiosError) {
-    status = error.response?.status
-    const data = error.response?.data as { message?: string } | undefined
-    message = data?.message || error.message || defaultMsg
-  } else if (error instanceof SSERequestError) {
+  if (error instanceof RequestError) {
     status = error.status
     message = error.message || defaultMsg
   } else if (error instanceof Error) {

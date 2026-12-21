@@ -2,46 +2,26 @@
 
 ## Architecture
 
-- Single binary deployment with single backend service serving bundled static web assets
-- Backend serves both API (`/api/**`) and static files
-- Data directory: `~/.vxray`
-- Shared frontend state follows `view -> store -> api`; single-page-only flows may call API directly
-- `pkg` remains stateless; business state lives in `internal/service`
+- Single binary deployment (`go:embed`) serving both `/api/**` and the embedded Vue 3 web UI
+- Data directory: `~/.vxray` (override with `VXRAY_HOME`)
+- Frontend state follows `view -> store -> api` (Pinia stores)
+- `server/pkg` remains stateless; business state lives in `server/internal/service`
 - Subscription parsing remains protocol-specific; common helpers only cover shared skeletons
 
 ---
 
 ## Configuration
 
-Config file: `~/.vxray/config.yaml`
+User settings (speedtest options, website targets, geo source, routing mode, active node) are persisted in SQLite (`~/.vxray/data/vxray.db`) and managed via the Web UI or `/api/settings`.
 
-```yaml
-server:
-  host: 127.0.0.1
-  port: 11888
+System paths and ports are configured via environment variables:
 
-log:
-  level: info
-
-xray:
-  binary: xray
-
-speedtest:
-  target_url: https://www.google.com/generate_204
-  timeout: 2000
-  concurrency: 20
-```
-
-### Config Options
-
-| Option                    | Default       | Description            |
-| ------------------------- | ------------- | ---------------------- |
-| `server.host`           | `127.0.0.1` | Listen address         |
-| `server.port`           | `11888`     | API port               |
-| `log.level`             | `info`      | Log level              |
-| `xray.binary`           | `xray`      | Xray binary path       |
-| `speedtest.timeout`     | `2000`      | Timeout in ms          |
-| `speedtest.concurrency` | `20`        | Concurrent connections |
+| Variable | Default | Description |
+| --- | --- | --- |
+| `VXRAY_HOME` | `~/.vxray` | Data directory |
+| `VXRAY_SERVER_PORT` | `11888` | HTTP API & Web UI port |
+| `VXRAY_XRAY_BINARY` | `xray` | Xray binary path |
+| `VXRAY_XRAY_API_PORT` | `18890` | Xray gRPC HandlerService port |
 
 ---
 
@@ -49,34 +29,27 @@ speedtest:
 
 ```
 ~/.vxray/
-├── config.yaml      # Main config
 ├── data/
-│   └── vxray.db     # SQLite database
+│   └── vxray.db            # SQLite database (settings, subscriptions, nodes, logs)
 ├── geo/
 │   ├── geoip.dat
 │   └── geosite.dat
+├── logs/
+│   └── server.log          # Backend server log
 └── xray/
-    └── config.json  # Xray config
+    ├── config.json         # User Xray config (never mutated by runtime)
+    ├── runtime-config.json # Generated user-mode runtime config
+    └── tun-config.json     # Generated TUN-mode runtime config
 ```
 
 ---
 
-## Xray Inbound Ports
+## Xray Inbound Ports (Default)
 
-| Protocol | Port      |
-| -------- | --------- |
-| SOCKS5   | `18888` |
-| HTTP     | `18889` |
-
----
-
-## Environment Variables
-
-| Variable              | Description                |
-| --------------------- | -------------------------- |
-| `VXRAY_HOME`        | Data directory             |
-| `VXRAY_WEB_ROOT`    | Web static files directory |
-| `VXRAY_XRAY_BINARY` | Xray binary path           |
+| Protocol | Port |
+| --- | --- |
+| SOCKS5 | `18888` |
+| HTTP | `18889` |
 
 ---
 

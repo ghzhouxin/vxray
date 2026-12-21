@@ -48,16 +48,15 @@ func parseLogLine(line string) (level, cleaned string) {
 //	"2026/12/16 12:49:17.323 from 127.0.0.1:57650 accepted //auth.openai.com:443 [http-in -> proxy]"
 //	"2026/12/16 12:49:17.323 from 127.0.0.1:57650 rejected ..."
 func ParseAccessLine(line string) (AccessEntry, bool) {
-	if idx := strings.Index(line, " accepted "); idx >= 0 {
-		rest := strings.TrimSpace(line[idx+len(" accepted "):])
+	if _, rest, ok := strings.Cut(line, " accepted "); ok {
+		rest = strings.TrimSpace(rest)
 		bracketStart := strings.LastIndexByte(rest, '[')
 		bracketEnd := strings.LastIndexByte(rest, ']')
 		if bracketStart < 0 || bracketEnd <= bracketStart {
 			return AccessEntry{}, false
 		}
 		target := cleanAccessTarget(strings.TrimSpace(rest[:bracketStart]))
-		route := rest[bracketStart+1 : bracketEnd]
-		inbound, outbound := splitRoute(route)
+		inbound, outbound := splitRoute(rest[bracketStart+1 : bracketEnd])
 		if target == "" || outbound == "" {
 			return AccessEntry{}, false
 		}
@@ -68,8 +67,8 @@ func ParseAccessLine(line string) (AccessEntry, bool) {
 		}, true
 	}
 
-	if idx := strings.Index(line, " rejected "); idx >= 0 {
-		reason := strings.TrimSpace(line[idx+len(" rejected "):])
+	if _, reason, ok := strings.Cut(line, " rejected "); ok {
+		reason = strings.TrimSpace(reason)
 		if reason == "" {
 			return AccessEntry{}, false
 		}
@@ -91,8 +90,8 @@ func cleanAccessTarget(s string) string {
 
 func splitRoute(route string) (inbound, outbound string) {
 	for _, sep := range []string{" -> ", " >> "} {
-		if parts := strings.SplitN(route, sep, 2); len(parts) == 2 {
-			return strings.TrimSpace(parts[0]), strings.TrimSpace(parts[1])
+		if in, out, ok := strings.Cut(route, sep); ok {
+			return strings.TrimSpace(in), strings.TrimSpace(out)
 		}
 	}
 	return "", strings.TrimSpace(route)

@@ -33,8 +33,8 @@ EOF
 
 build_all() {
   mkdir -p "$OUTPUT_DIR"
-  (cd "$SERVER_DIR" && env GOCACHE=/tmp/go-build-cache go build -o "$DEBUG_BINARY" ./cmd)
   (cd "$WEB_DIR" && npm run build)
+  (cd "$SERVER_DIR" && env GOCACHE=/tmp/go-build-cache go build -o "$DEBUG_BINARY" ./cmd)
 }
 
 start_debug() {
@@ -44,7 +44,6 @@ start_debug() {
 
   cd "$ROOT_DIR"
   VXRAY_HOME="$DEV_HOME" \
-  VXRAY_WEB_ROOT="$WEB_DIR/dist" \
   VXRAY_SERVER_PORT="$DEBUG_PORT" \
   VXRAY_XRAY_API_PORT="$DEBUG_API_PORT" \
   nohup "$DEBUG_BINARY" > "$LOG_FILE" 2>&1 & echo $! > "$PID_FILE"
@@ -89,7 +88,7 @@ show_status() {
 
 check() {
   curl -fsSI "http://127.0.0.1:$DEBUG_PORT/" \
-  && curl -fsS "http://127.0.0.1:$DEBUG_PORT/api/xray/runtime"
+  && curl -fsS "http://127.0.0.1:$DEBUG_PORT/api/console"
 }
 
 show_logs() {
@@ -105,7 +104,7 @@ clean_subs() {
   fi
   sqlite3 "$db" <<'SQL'
 DELETE FROM nodes;
-UPDATE subscriptions SET content_hash = '', last_sync_at = NULL, last_sync_status = '';
+UPDATE subscriptions SET content_hash = '', e_tag = '', last_sync_at = NULL, last_sync_status = '';
 SQL
   echo "Cleared subscription update data (nodes + content_hash + sync status)."
 }

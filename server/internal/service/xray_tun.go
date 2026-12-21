@@ -46,22 +46,17 @@ func (s *XrayService) TunPreflight() xray.TunPreflight {
 	return xray.CheckTunPreflight(s.cfg.SystemMeta().Xray.Binary)
 }
 
-func (s *XrayService) casTunState(old, new TunState) bool {
-	return s.tunState.CompareAndSwap(int32(old), int32(new))
-}
-
 func (s *XrayService) EnableTun() error {
+	if err := s.lockOp(); err != nil {
+		return err
+	}
+	defer s.opMu.Unlock()
+
 	if s.TunEnabled() {
 		return nil
 	}
-	if !s.casTunState(TunDisabled, TunTransitioning) {
-		return ErrTunBusy
-	}
+	s.tunState.Store(int32(TunTransitioning))
 
-	tunConfig, err := s.prepareConfig(true)
-	if err != nil {
-		return s.enableTunFailed("注入 TUN 配置失败", err)
-	}
 	if s.proxy != nil && s.proxy.IsEnabled() {
 		if _, err := s.proxy.Toggle(false); err != nil {
 			s.tunLog.Error("开启 TUN 前自动关闭系统代理失败", map[string]any{"error": err.Error()})
@@ -72,11 +67,11 @@ func (s *XrayService) EnableTun() error {
 	}
 	if s.user.Running() {
 		if err := s.user.Stop(); err != nil {
-			return s.enableTunFailed("停止用户态 xray 失败", err)
+			return s.enableTunFailedLocked("停止用户态 xray 失败", err)
 		}
 	}
-	if err := s.startProcess(s.root, tunConfig, tunHandoverWait); err != nil {
-		return s.enableTunFailed("启动 root xray 失败", err)
+	if err := s.launchLocked(true, tunHandoverWait, false); err != nil {
+		return s.enableTunFailedLocked("启动 root xray 失败", err)
 	}
 
 	s.tunState.Store(int32(TunEnabled))
@@ -84,49 +79,47 @@ func (s *XrayService) EnableTun() error {
 	return nil
 }
 
-func (s *XrayService) enableTunFailed(reason string, cause error) error {
+func (s *XrayService) enableTunFailedLocked(reason string, cause error) error {
 	s.tunLog.Error("开启 TUN 失败", map[string]any{"reason": reason, "error": cause.Error()})
-	_ = s.fallbackToUser()
+	_ = s.fallbackToUserLocked()
 	return fmt.Errorf("%s: %w", reason, cause)
 }
 
 func (s *XrayService) DisableTun() error {
-	if s.TunStatus() == TunDisabled {
+	if err := s.lockOp(); err != nil {
+		return err
+	}
+	defer s.opMu.Unlock()
+
+	if !s.TunEnabled() {
 		return nil
 	}
-	if !s.casTunState(TunEnabled, TunTransitioning) {
-		return ErrTunBusy
-	}
+	s.tunState.Store(int32(TunTransitioning))
 
 	if err := s.root.Stop(); err != nil {
 		s.tunState.Store(int32(TunEnabled)) // root 仍存活，回滚状态
 		s.tunLog.Error("关闭 TUN 失败：root xray 未能停止", map[string]any{"error": err.Error()})
 		return fmt.Errorf("stop root xray: %w", err)
 	}
-	if err := s.fallbackToUser(); err != nil {
+	if err := s.fallbackToUserLocked(); err != nil {
 		return fmt.Errorf("restart user xray: %w", err)
 	}
 	s.tunLog.Info("TUN 模式已关闭", nil)
 	return nil
 }
 
-// fallbackToUser 幂等停 root → 生成带当前活动节点的运行配置 → 等端口释放 → 恢复 user → 恢复系统代理。
-// 进入即置 Transitioning，退出（defer）才落到 Disabled，防止并发 EnableTun 在回退未完成时重入。
-func (s *XrayService) fallbackToUser() error {
+// fallbackToUserLocked 幂等停 root → 恢复 user → 恢复系统代理（须持有 opMu）。
+// 退出（defer）才落到 Disabled，确保期间始终处于 Transitioning。
+func (s *XrayService) fallbackToUserLocked() error {
 	s.tunState.Store(int32(TunTransitioning))
 	defer s.tunState.Store(int32(TunDisabled))
 
-	if err := s.root.Stop(); err != nil {
-		s.tunLog.Error("回退停止 root xray 失败", map[string]any{"error": err.Error()})
+	if s.root != nil && s.root.Running() {
+		if err := s.root.Stop(); err != nil {
+			s.tunLog.Error("回退停止 root xray 失败", map[string]any{"error": err.Error()})
+		}
 	}
-	userConfig, err := s.prepareConfig(false)
-	if err != nil {
-		s.tunLog.Error("生成用户态运行配置失败", map[string]any{"error": err.Error()})
-		return err
-	}
-	s.waitPortsFree(userConfig, tunHandoverWait)
-
-	if err := s.startUserWithRetry(userConfig, userStartDeadline); err != nil {
+	if err := s.launchLocked(false, tunHandoverWait, true); err != nil {
 		s.tunLog.Error("恢复用户态 xray 失败", map[string]any{"error": err.Error()})
 		return err
 	}
@@ -140,52 +133,38 @@ func (s *XrayService) fallbackToUser() error {
 	return nil
 }
 
-func (s *XrayService) startUserWithRetry(configPath string, deadline time.Duration) error {
-	end := time.Now().Add(deadline)
-	for {
-		if s.user.Running() {
-			return nil
-		}
-		err := s.user.Start(configPath)
-		if err == nil || s.user.Running() {
-			return nil
-		}
-		if time.Now().Add(userStartRetryInterval).After(end) {
-			return err
-		}
-		time.Sleep(userStartRetryInterval)
-	}
-}
-
 func (s *XrayService) handleRootCrash() {
-	if !s.casTunState(TunEnabled, TunTransitioning) {
+	s.opMu.Lock()
+	defer s.opMu.Unlock()
+
+	if !s.TunEnabled() {
 		return
 	}
 	s.tunLog.Error("root xray 意外退出，回退用户态模式", nil)
-	_ = s.fallbackToUser()
+	_ = s.fallbackToUserLocked()
 }
 
-func (s *XrayService) shutdownTun() {
-	if s.root == nil {
-		return
-	}
-	if err := s.root.Stop(); err != nil {
-		s.tunLog.Error("关闭 TUN root xray 失败", map[string]any{"error": err.Error()})
+func (s *XrayService) shutdownTunLocked() {
+	if s.root != nil {
+		if err := s.root.Stop(); err != nil {
+			s.tunLog.Error("关闭 TUN root xray 失败", map[string]any{"error": err.Error()})
+		}
 	}
 	s.tunState.Store(int32(TunDisabled))
 }
 
-func (s *XrayService) restartRoot() error {
-	tunConfig, err := s.prepareConfig(true)
-	if err != nil {
-		return fmt.Errorf("reinject tun config: %w", err)
-	}
+func (s *XrayService) restartRootLocked() error {
+	s.tunState.Store(int32(TunTransitioning))
 	if err := s.root.Stop(); err != nil {
+		s.tunState.Store(int32(TunEnabled))
 		return fmt.Errorf("stop root xray: %w", err)
 	}
-	if err := s.startProcess(s.root, tunConfig, tunHandoverWait); err != nil {
+	if err := s.launchLocked(true, tunHandoverWait, false); err != nil {
+		s.tunLog.Error("重启 root xray 失败，回退用户态模式", map[string]any{"error": err.Error()})
+		_ = s.fallbackToUserLocked()
 		return fmt.Errorf("start root xray: %w", err)
 	}
+	s.tunState.Store(int32(TunEnabled))
 	s.tunLog.Info("root xray 已重启", nil)
 	return nil
 }

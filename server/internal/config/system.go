@@ -14,23 +14,22 @@ type SystemMeta struct {
 	Paths  PathsMeta  `json:"paths"`
 	Server ServerMeta `json:"server"`
 	Xray   XrayMeta   `json:"xray"`
-	Web    WebMeta    `json:"web"`
 	Assets AssetsMeta `json:"assets"`
 }
 
 type PathsMeta struct {
-	Database          string `json:"database"`
-	ServerLogPath     string `json:"server_log_path"`
+	Database          string `json:"-"`
+	ServerLogPath     string `json:"-"`
 	GeoDir            string `json:"geo_dir"`
 	XrayConfigPath    string `json:"xray_config_path"`
-	RuntimeConfigPath string `json:"runtime_config_path"`
-	XrayLogPath       string `json:"xray_log_path"`
-	XrayPidPath       string `json:"xray_pid_path"`
-	GeoIP             string `json:"geoip"`
-	GeoSite           string `json:"geosite"`
-	TunConfigPath     string `json:"tun_config_path"`
-	TunLogPath        string `json:"tun_log_path"`
-	TunPidPath        string `json:"tun_pid_path"`
+	RuntimeConfigPath string `json:"-"`
+	XrayLogPath       string `json:"-"`
+	XrayPidPath       string `json:"-"`
+	GeoIP             string `json:"-"`
+	GeoSite           string `json:"-"`
+	TunConfigPath     string `json:"-"`
+	TunLogPath        string `json:"-"`
+	TunPidPath        string `json:"-"`
 }
 
 type ServerMeta struct {
@@ -40,11 +39,7 @@ type ServerMeta struct {
 
 type XrayMeta struct {
 	Binary  string `json:"binary"`
-	APIPort int    `json:"api_port"`
-}
-
-type WebMeta struct {
-	Root string `json:"root"`
+	APIPort int    `json:"-"`
 }
 
 type AssetsMeta struct {
@@ -90,7 +85,6 @@ func buildSystemMeta(home string) SystemMeta {
 			Binary:  "xray",
 			APIPort: constants.XrayAPIPort,
 		},
-		Web: WebMeta{Root: ""},
 		Assets: AssetsMeta{
 			GeoSources: map[string]GeoSource{
 				"loyalsoldier": {
@@ -120,8 +114,5 @@ func applySystemOverrides(system *SystemMeta) {
 	}
 	if port, ok := envPort("VXRAY_SERVER_PORT"); ok {
 		system.Server.Port = port
-	}
-	if envWebRoot := strings.TrimSpace(os.Getenv("VXRAY_WEB_ROOT")); envWebRoot != "" {
-		system.Web.Root = envWebRoot
 	}
 }

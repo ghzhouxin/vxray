@@ -18,7 +18,7 @@
           backgroundColor: fallbackColor
         }"
       />
-      <span v-if="initials" class="app-icon-text">{{ initials }}</span>
+      <span v-if="showInitials && initials" class="app-icon-text">{{ initials }}</span>
     </span>
   </el-tooltip>
 </template>
@@ -33,10 +33,12 @@ const props = withDefaults(defineProps<{
   src?: string
   name?: string
   size?: number
+  showInitials?: boolean
 }>(), {
   src: '',
   name: '',
-  size: 16
+  size: 16,
+  showInitials: true
 })
 
 const failed = ref(false)

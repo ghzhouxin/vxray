@@ -2,7 +2,6 @@ package xray
 
 import (
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,7 +12,6 @@ import (
 	"time"
 
 	"v2ray-server/pkg/process"
-	"v2ray-server/pkg/utils"
 )
 
 const (
@@ -42,6 +40,7 @@ type Manager struct {
 	opMu       sync.Mutex
 	mu         sync.Mutex
 	proc       *process.Process
+	rootPID    int    // root 模式本轮捕获的真实 xray pid（受 mu 保护，供 Running() 查询）
 	configPath string // 启动时记录的 config 路径，停止时按此 rediscover 真实 xray
 	onCrash    func()
 	stopping   bool // true = 主动停止中，不算崩溃（与 proc 同受 mu 保护）
@@ -101,6 +100,7 @@ func (m *Manager) startLocked(configPath string) error {
 	}
 	m.mu.Lock()
 	m.proc = proc
+	m.rootPID = 0
 	m.configPath = configPath
 	m.stopping = false
 	m.mu.Unlock()
@@ -115,11 +115,15 @@ func (m *Manager) startLocked(configPath string) error {
 		m.clearProc(proc)
 		return err
 	}
-	// root 模式的真实 xray pid 只在本轮启动内有效，用局部变量传给 monitor：
-	// 若存成字段，快速 Restart 时新 Start 会与旧 monitor 的读取构成数据竞争。
+	// root 模式的真实 xray pid 同时写入字段（供 Running 查真实存活）并以局部变量传给 monitor。
 	rootPID := 0
 	if m.opts.AsRoot {
 		rootPID = captureRootPID(configPath) // 真实 xray 就绪后按 ruid 捕获一次
+		m.mu.Lock()
+		if m.proc == proc {
+			m.rootPID = rootPID
+		}
+		m.mu.Unlock()
 	}
 
 	if m.opts.PidFile != "" {
@@ -209,6 +213,7 @@ func (m *Manager) clearProc(proc *process.Process) {
 	m.mu.Lock()
 	if m.proc == proc {
 		m.proc = nil
+		m.rootPID = 0
 		m.configPath = ""
 	}
 	m.mu.Unlock()
@@ -250,19 +255,20 @@ func (m *Manager) stopLocked() error {
 	return err
 }
 
-func (m *Manager) Restart(configPath string) error {
-	m.opMu.Lock()
-	defer m.opMu.Unlock()
-	if err := m.stopLocked(); err != nil {
-		return fmt.Errorf("stop before restart: %w", err)
-	}
-	return m.startLocked(configPath)
-}
-
-// Running 只做非阻塞的状态读取，不参与 opMu，可在任意时刻安全轮询。
+// Running 非阻塞查询真实进程存活状态，不参与 opMu，可在任意时刻安全轮询。
+// root 模式下优先查本轮捕获的真实 root xray pid（sudo 前端退出不等于真实进程停止）。
 func (m *Manager) Running() bool {
-	proc := m.currentProc()
-	return proc != nil && proc.Running()
+	m.mu.Lock()
+	proc := m.proc
+	rootPID := m.rootPID
+	m.mu.Unlock()
+	if proc == nil {
+		return false
+	}
+	if m.opts.AsRoot && rootPID > 0 {
+		return rootAlive(rootPID)
+	}
+	return proc.Running()
 }
 
 // CleanupStale 清理上次会话残留的孤儿进程（vxray 异常退出时子进程无人回收）。
@@ -343,119 +349,4 @@ func pollUntil(timeout, interval time.Duration, cond func() bool) bool {
 
 func waitForExit(pid int, timeout time.Duration) bool {
 	return pollUntil(timeout, 100*time.Millisecond, func() bool { return !pidAlive(pid) })
-}
-
-// ListenAddr 是 xray 配置中需要独占的本地监听地址。
-type ListenAddr struct {
-	Host string
-	Port int
-}
-
-func (a ListenAddr) String() string { return net.JoinHostPort(a.Host, strconv.Itoa(a.Port)) }
-
-// ListenAddrsOf 提取配置中全部需要独占的监听地址：所有带端口的 inbound 以及 gRPC api。
-// 用于在 root/user 两个 xray 实例交接时确认「上一个实例的端口已全部交还」——
-// 只等 socks 端口会让 http/api 端口仍被垂死进程持有，新实例启动即 EADDRINUSE 退出。
-func ListenAddrsOf(configPath string) []ListenAddr {
-	var cfg struct {
-		API *struct {
-			Listen string `json:"listen"`
-		} `json:"api"`
-		Inbounds []struct {
-			Listen string `json:"listen"`
-			Port   any    `json:"port"`
-		} `json:"inbounds"`
-	}
-	if err := utils.ReadJSON(configPath, &cfg); err != nil {
-		return nil
-	}
-	var addrs []ListenAddr
-	for _, in := range cfg.Inbounds {
-		port := utils.PortOf(in.Port)
-		if port <= 0 {
-			continue
-		}
-		host := strings.TrimSpace(in.Listen)
-		if host == "" {
-			host = "0.0.0.0" // xray 默认监听全部地址
-		}
-		addrs = append(addrs, ListenAddr{Host: host, Port: port})
-	}
-	if cfg.API != nil && cfg.API.Listen != "" {
-		if host, p, err := net.SplitHostPort(cfg.API.Listen); err == nil {
-			if port, err := strconv.Atoi(p); err == nil && port > 0 {
-				addrs = append(addrs, ListenAddr{Host: host, Port: port})
-			}
-		}
-	}
-	return addrs
-}
-
-// WaitPortsFree 等待配置文件声明的全部监听地址（inbound + api）可绑定，返回超时时仍被占用的地址。
-func WaitPortsFree(configPath string, timeout time.Duration) []ListenAddr {
-	addrs := ListenAddrsOf(configPath)
-	if len(addrs) == 0 {
-		return nil
-	}
-	return WaitAddrsFree(addrs, timeout)
-}
-
-// WaitAddrsFree 轮询直到所有地址都可被重新绑定或超时，返回超时时仍被占用的地址。
-//
-// 判据必须是「实际试绑」而非「能否 connect」：root xray 收到 SIGTERM 后先停止 accept，
-// 此时 connect 会被拒（探测误判为已释放），但 socket 仍处于 bound 状态，随后 bind 依旧
-// EADDRINUSE。net.Listen 试绑与 xray 自身的绑定路径一致，不会出现这种假阴性。
-func WaitAddrsFree(addrs []ListenAddr, timeout time.Duration) []ListenAddr {
-	var busy []ListenAddr
-	pollUntil(timeout, 100*time.Millisecond, func() bool {
-		busy = busy[:0]
-		for _, a := range addrs {
-			if !addrBindable(a) {
-				busy = append(busy, a)
-			}
-		}
-		return len(busy) == 0
-	})
-	return busy
-}
-
-// socksPortOf 提取配置中首个可用的 socks inbound 端口，用于启动就绪探测；无则返回 0。
-func socksPortOf(configPath string) int {
-	var cfg struct {
-		Inbounds []struct {
-			Protocol string `json:"protocol"`
-			Port     any    `json:"port"`
-		} `json:"inbounds"`
-	}
-	if err := utils.ReadJSON(configPath, &cfg); err != nil {
-		return 0
-	}
-	for _, in := range cfg.Inbounds {
-		if in.Protocol == "socks" {
-			if port := utils.PortOf(in.Port); port > 0 {
-				return port
-			}
-		}
-	}
-	return 0
-}
-
-func portDialable(port int) bool {
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)), 300*time.Millisecond)
-	if err != nil {
-		return false
-	}
-	_ = conn.Close()
-	return true
-}
-
-// addrBindable 试绑地址后立即释放，判断其是否已真正可用（无任何 socket 占用）。
-// 与 portDialable 语义不同：bind 只要求无占用，connect 还要求对端正在 accept。
-func addrBindable(a ListenAddr) bool {
-	ln, err := net.Listen("tcp", a.String())
-	if err != nil {
-		return false
-	}
-	_ = ln.Close()
-	return true
 }

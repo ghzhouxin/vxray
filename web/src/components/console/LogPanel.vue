@@ -1,20 +1,20 @@
 <template>
-  <footer class="log-panel" :class="{ collapsed, resizing }" :style="collapsed ? undefined : { height: `${height}px` }">
-    <div v-if="!collapsed" class="resize-handle" title="拖动调整日志面板高度" @mousedown.prevent="startResize" />
-    <div class="log-header" @click="emit('update:collapsed', !collapsed)">
+  <footer class="log-panel" :class="{ collapsed: logStore.collapsed, resizing }" :style="logStore.collapsed ? undefined : { height: `${logStore.height}px` }">
+    <div v-if="!logStore.collapsed" class="resize-handle" title="拖动调整日志面板高度" @mousedown.prevent="startResize" />
+    <div class="log-header" @click="logStore.collapsed = !logStore.collapsed">
       <div class="log-header-hit">
         <div class="log-header-title">日志</div>
       </div>
 
-      <div v-if="!collapsed" class="log-toolbar" @click.stop>
+      <div v-if="!logStore.collapsed" class="log-toolbar" @click.stop>
         <div class="view-pills">
           <button
             v-for="item in logViewOptions"
             :key="item.value"
             type="button"
             class="view-pill"
-            :class="{ active: view === item.value, danger: item.value === 'error' }"
-            @click="emit('update:view', item.value)"
+            :class="{ active: logStore.view === item.value, danger: item.value === 'error' }"
+            @click="logStore.view = item.value"
           >
             {{ item.label }}
           </button>
@@ -22,40 +22,39 @@
           <button
             type="button"
             class="view-pill traffic-pill"
-            :class="{ active: view === 'traffic' }"
-            @click="emit('update:view', 'traffic')"
+            :class="{ active: logStore.view === 'traffic' }"
+            @click="logStore.view = 'traffic'"
           >
             <i class="live-dot" />流量路由
           </button>
         </div>
 
         <div class="log-actions">
-          <div v-if="view === 'traffic'" class="route-filter-group">
+          <div v-if="logStore.view === 'traffic'" class="route-filter-group">
             <button
               v-for="rf in routeFilterOptions"
               :key="rf.value"
               type="button"
               class="route-filter-btn"
-              :class="[rf.tone, { active: routeFilter === rf.value }]"
-              @click="emit('update:routeFilter', rf.value)"
+              :class="[rf.tone, { active: logStore.routeFilter === rf.value }]"
+              @click="logStore.routeFilter = rf.value"
             >
               {{ rf.label }}
             </button>
           </div>
           <div class="log-search-box">
             <input
+              v-model="logStore.keyword"
               class="log-control log-keyword"
-              :value="keyword"
-              :placeholder="view === 'traffic' ? '搜索域名 / proxy / direct' : '搜索正文 / 详情'"
-              @input="emit('update:keyword', ($event.target as HTMLInputElement).value)"
-              @keydown.esc="emit('update:keyword', '')"
+              :placeholder="logStore.view === 'traffic' ? '搜索域名 / proxy / direct' : '搜索正文 / 详情'"
+              @keydown.esc="logStore.keyword = ''"
             />
             <button
-              v-if="keyword"
+              v-if="logStore.keyword"
               type="button"
               class="log-search-clear"
               title="清空搜索 (Esc)"
-              @click="emit('update:keyword', '')"
+              @click="logStore.keyword = ''"
             >
               ×
             </button>
@@ -69,11 +68,10 @@
             <CopyDocument />
           </IconButton>
           <IconButton
-            class="log-clear"
-            :tooltip="view === 'traffic' ? '清空流量路由记录' : '清空日志'"
+            :tooltip="logStore.view === 'traffic' ? '清空流量路由记录' : '清空日志'"
             tone="danger"
             :size="ICON_BUTTON_SIZE_SM"
-            @click="emit('clear')"
+            @click="logStore.clearLogs()"
           >
             <Delete />
           </IconButton>
@@ -81,23 +79,23 @@
       </div>
     </div>
 
-    <div v-if="!collapsed" class="log-body-wrap">
+    <div v-if="!logStore.collapsed" class="log-body-wrap">
       <button
-        v-if="bufferedCount > 0"
+        v-if="logStore.bufferedCount > 0"
         type="button"
         class="new-logs-pill"
         @click="jumpToLatest"
       >
-        ↑ {{ bufferedCount }} 条新{{ view === 'traffic' ? '流量记录' : '日志' }} · 回到最新
+        ↑ {{ logStore.bufferedCount }} 条新{{ logStore.view === 'traffic' ? '流量记录' : '日志' }} · 回到最新
       </button>
 
       <div ref="logBodyRef" class="log-body" @scroll="handleScroll">
-        <template v-if="view === 'traffic'">
-          <div v-if="loading && !accessLogs.length" class="log-state">加载中...</div>
-          <div v-else-if="!accessLogs.length" class="log-state">暂无实时流量记录（访问任意网站后自动出现）</div>
+        <template v-if="logStore.view === 'traffic'">
+          <div v-if="logStore.loading && !logStore.accessLogs.length" class="log-state">加载中...</div>
+          <div v-else-if="!logStore.accessLogs.length" class="log-state">暂无实时流量记录（访问任意网站后自动出现）</div>
           <template v-else>
             <div
-              v-for="item in accessLogs"
+              v-for="item in logStore.accessLogs"
               :key="item.id"
               class="log-entry clickable"
               :class="outboundTone(item)"
@@ -115,14 +113,14 @@
         </template>
 
         <template v-else>
-          <div v-if="loading && !logs.length" class="log-state">加载中...</div>
-          <div v-else-if="!logs.length" class="log-state">暂无日志</div>
+          <div v-if="logStore.loading && !logStore.logs.length" class="log-state">加载中...</div>
+          <div v-else-if="!logStore.logs.length" class="log-state">暂无日志</div>
           <template v-else>
             <div
               v-for="row in parsedLogs"
               :key="row.log.id"
               class="log-entry"
-              :class="[row.log.level || 'none', { clickable: row.hasDetail, expanded: expandedId === row.log.id }]"
+              :class="[row.log.level || 'none', { clickable: row.hasDetail, expanded: logStore.expandedId === row.log.id }]"
               @click="toggleExpand(row.log)"
             >
               <div class="log-line">
@@ -132,27 +130,27 @@
                 <span class="log-tag">{{ row.log.tag }}</span>
                 <span class="log-message">
                   {{ row.log.message }}
-                  <template v-if="expandedId !== row.log.id && row.kvChips.length">
+                  <template v-if="logStore.expandedId !== row.log.id && row.kvChips.length">
                     <span v-for="chip in row.kvChips" :key="chip.k" class="kv-chip">
                       <i>{{ chip.k }}=</i>{{ chip.v }}
                     </span>
                   </template>
                 </span>
-                <span v-if="row.hasDetail" class="detail-caret">{{ expandedId === row.log.id ? '▴' : '▾' }}</span>
+                <span v-if="row.hasDetail" class="detail-caret">{{ logStore.expandedId === row.log.id ? '▴' : '▾' }}</span>
               </div>
 
-              <div v-if="row.hasDetail && expandedId === row.log.id" class="log-detail" @click.stop>
+              <div v-if="row.hasDetail && logStore.expandedId === row.log.id" class="log-detail" @click.stop>
                 <div class="log-detail-bar">
                   <span>详情 JSON</span>
-                  <button type="button" class="vx-mini-btn" @click="copyText(row.formattedDetail, '已复制日志详情')">复制</button>
+                  <button type="button" class="vx-mini-btn" @click="copyText(expandedDetail, '已复制日志详情')">复制</button>
                 </div>
-                <pre>{{ row.formattedDetail }}</pre>
+                <pre>{{ expandedDetail }}</pre>
               </div>
             </div>
           </template>
 
-          <div v-if="hasMore" ref="loadMoreSentinel" class="log-load-sentinel"></div>
-          <div v-if="hasMore && loading" class="log-load-hint">加载历史中...</div>
+          <div v-if="logStore.hasMore" ref="loadMoreSentinel" class="log-load-sentinel"></div>
+          <div v-if="logStore.hasMore && logStore.loading" class="log-load-hint">加载历史中...</div>
         </template>
       </div>
     </div>
@@ -163,9 +161,11 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { CopyDocument, Delete } from '@element-plus/icons-vue'
 import type { AccessLog, Log, LogViewMode, TrafficRouteFilter } from '@/types'
+import { useLogStore } from '@/stores'
 import { ICON_BUTTON_SIZE_SM } from '@/constants'
 import { formatClock, formatDateTime, formatJsonString } from '@/utils/formatters'
 import { copyText } from '@/utils/clipboard'
+import { handleError } from '@/utils/message'
 import IconButton from '@/components/IconButton.vue'
 
 const logViewOptions: { value: Exclude<LogViewMode, 'traffic'>; label: string }[] = [
@@ -182,33 +182,8 @@ const routeFilterOptions: { value: TrafficRouteFilter; label: string; tone?: str
   { value: 'block', label: 'BLOCK', tone: 'error' }
 ]
 
-const props = defineProps<{
-  collapsed: boolean
-  height: number
-  logs: Log[]
-  accessLogs: AccessLog[]
-  bufferedCount: number
-  loading: boolean
-  hasMore: boolean
-  view: LogViewMode
-  routeFilter: TrafficRouteFilter
-  keyword: string
-  expandedId: number | null
-}>()
-
-const emit = defineEmits<{
-  'update:collapsed': [value: boolean]
-  'update:height': [value: number]
-  'update:view': [value: LogViewMode]
-  'update:routeFilter': [value: TrafficRouteFilter]
-  'update:keyword': [value: string]
-  'update:expandedId': [value: number | null]
-  'update:inspectHistory': [value: boolean]
-  'jump-latest': []
-  'copy-diagnostic': []
-  clear: []
-  'load-more': []
-}>()
+const emit = defineEmits<{ 'copy-diagnostic': [] }>()
+const logStore = useLogStore()
 
 const loadMoreSentinel = ref<HTMLElement>()
 const logBodyRef = ref<HTMLElement>()
@@ -220,11 +195,10 @@ function startResize(e: MouseEvent) {
   stopResizeListeners?.()
   resizing.value = true
   const startY = e.clientY
-  const startH = props.height
+  const startH = logStore.height
   const onMove = (ev: MouseEvent) => {
     const maxH = Math.max(240, window.innerHeight - 160)
-    const nextH = Math.max(160, Math.min(maxH, Math.round(startH + (startY - ev.clientY))))
-    emit('update:height', nextH)
+    logStore.height = Math.max(160, Math.min(maxH, Math.round(startH + (startY - ev.clientY))))
   }
   const cleanup = () => {
     resizing.value = false
@@ -249,45 +223,59 @@ function outboundLabel(item: AccessLog): string {
   return (item.outbound || '-').toUpperCase()
 }
 
-function extractKVChips(detail: string): { k: string; v: string }[] {
-  if (!detail) return []
-  try {
-    const obj = JSON.parse(detail)
-    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return []
-    return Object.entries(obj).slice(0, 3).map(([k, raw]) => {
-      const s = typeof raw === 'string' ? raw : JSON.stringify(raw)
-      return { k, v: s.length > 28 ? s.slice(0, 28) + '…' : s }
-    })
-  } catch {
-    return []
+const kvChipCache = new WeakMap<Log, { k: string; v: string }[]>()
+
+function extractKVChips(log: Log): { k: string; v: string }[] {
+  const cached = kvChipCache.get(log)
+  if (cached) return cached
+  let chips: { k: string; v: string }[] = []
+  if (log.detail) {
+    try {
+      const obj = JSON.parse(log.detail)
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        chips = Object.entries(obj).slice(0, 3).map(([k, raw]) => {
+          const s = typeof raw === 'string' ? raw : JSON.stringify(raw)
+          return { k, v: s.length > 28 ? s.slice(0, 28) + '…' : s }
+        })
+      }
+    } catch {
+      chips = []
+    }
   }
+  kvChipCache.set(log, chips)
+  return chips
 }
 
 const parsedLogs = computed(() =>
-  props.logs.map(log => {
+  logStore.logs.map(log => {
     const hasDetail = Boolean(log.detail)
     return {
       log,
       hasDetail,
-      kvChips: hasDetail ? extractKVChips(log.detail) : [],
-      formattedDetail: hasDetail ? formatJsonString(log.detail) : ''
+      kvChips: hasDetail ? extractKVChips(log) : []
     }
   })
 )
 
+const expandedDetail = computed(() => {
+  if (logStore.expandedId == null) return ''
+  const target = logStore.logs.find(l => l.id === logStore.expandedId)
+  return target?.detail ? formatJsonString(target.detail) : ''
+})
+
 function toggleExpand(log: Log) {
   if (!log.detail) return
-  emit('update:expandedId', props.expandedId === log.id ? null : log.id)
+  logStore.expandedId = logStore.expandedId === log.id ? null : log.id
 }
 
 function handleScroll() {
   const el = logBodyRef.value
   if (!el) return
-  emit('update:inspectHistory', el.scrollTop > 16)
+  logStore.inspectHistory = el.scrollTop > 16
 }
 
 function jumpToLatest() {
-  emit('jump-latest')
+  logStore.flushBufferedLogs()
   nextTick(() => {
     if (logBodyRef.value) logBodyRef.value.scrollTop = 0
   })
@@ -297,17 +285,17 @@ function setupObserver() {
   if (observer) { observer.disconnect(); observer = null }
   if (!loadMoreSentinel.value || !logBodyRef.value) return
   observer = new IntersectionObserver(entries => {
-    if (entries[0].isIntersecting && props.hasMore && !props.loading) {
-      emit('load-more')
+    if (entries[0].isIntersecting && logStore.hasMore && !logStore.loading) {
+      logStore.loadMore().catch(e => handleError(e, '加载历史日志失败'))
     }
   }, { root: logBodyRef.value, threshold: 0 })
   observer.observe(loadMoreSentinel.value)
 }
 
-watch(() => props.view, () => {
+watch(() => logStore.view, () => {
   if (logBodyRef.value) logBodyRef.value.scrollTop = 0
 })
-watch([loadMoreSentinel, () => props.collapsed], () => nextTick(setupObserver))
+watch([loadMoreSentinel, () => logStore.collapsed], () => nextTick(setupObserver))
 onMounted(() => nextTick(setupObserver))
 onBeforeUnmount(() => {
   stopResizeListeners?.()
@@ -322,7 +310,6 @@ onBeforeUnmount(() => {
   right: 0;
   bottom: 0;
   z-index: 30;
-  height: var(--log-panel-height);
   display: flex;
   flex-direction: column;
   background: var(--bg-input);

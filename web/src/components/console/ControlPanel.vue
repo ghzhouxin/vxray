@@ -3,24 +3,24 @@
     <button
       type="button"
       class="power-card"
-      :class="{ running: xrayStore.isRunning }"
-      :disabled="xrayStore.loading"
-      :title="xrayStore.isRunning ? '点击停止 Xray' : '点击启动 Xray'"
-      @click="$emit('toggle-power')"
+      :class="{ running: runtimeStore.isRunning }"
+      :disabled="runtimeStore.powerLoading"
+      :title="runtimeStore.isRunning ? '点击停止 Xray' : '点击启动 Xray'"
+      @click="runtimeStore.togglePower()"
     >
       <div class="power-left">
         <span class="power-orb">
           <el-icon>
-            <VideoPause v-if="xrayStore.isRunning" />
+            <VideoPause v-if="runtimeStore.isRunning" />
             <VideoPlay v-else />
           </el-icon>
         </span>
         <div class="power-meta">
-          <span class="power-status">{{ xrayStore.isRunning ? 'Xray 运行中' : 'Xray 已停止' }}</span>
+          <span class="power-status">{{ runtimeStore.isRunning ? 'Xray 运行中' : 'Xray 已停止' }}</span>
           <span class="power-sub">{{ powerSubtitle }}</span>
         </div>
       </div>
-      <span class="power-pill">{{ xrayStore.isRunning ? 'ON' : 'OFF' }}</span>
+      <span class="power-pill">{{ runtimeStore.isRunning ? 'ON' : 'OFF' }}</span>
     </button>
 
     <section class="control-group">
@@ -32,20 +32,20 @@
         <button
           type="button"
           class="toggle-chip"
-          :class="{ active: proxyStore.systemProxyEnabled }"
-          :disabled="proxyStore.loading || tunStore.isEnabled || tunStore.isTransitioning"
-          :title="tunStore.isEnabled ? 'TUN 模式下无需系统代理' : `系统代理：${proxyStore.systemProxyEnabled ? '开' : '关'}`"
-          @click="$emit('toggle-proxy')"
+          :class="{ active: runtimeStore.proxyEnabled }"
+          :disabled="runtimeStore.proxyLoading || runtimeStore.isTunEnabled || runtimeStore.isTunTransitioning"
+          :title="runtimeStore.isTunEnabled ? 'TUN 模式下无需系统代理' : `系统代理：${runtimeStore.proxyEnabled ? '开' : '关'}`"
+          @click="runtimeStore.toggleSystemProxy()"
         >
           <i class="chip-dot" />系统代理
         </button>
         <button
           type="button"
           class="toggle-chip"
-          :class="{ active: tunStore.isEnabled, working: tunStore.isTransitioning }"
-          :disabled="tunStore.loading || tunStore.isTransitioning"
-          :title="`TUN 模式：${tunStore.isEnabled ? '开' : '关'}`"
-          @click="$emit('toggle-tun')"
+          :class="{ active: runtimeStore.isTunEnabled, working: runtimeStore.isTunTransitioning }"
+          :disabled="runtimeStore.tunLoading || runtimeStore.isTunTransitioning"
+          :title="`TUN 模式：${runtimeStore.isTunEnabled ? '开' : '关'}`"
+          @click="runtimeStore.toggleTun()"
         >
           <i class="chip-dot" />TUN 模式
         </button>
@@ -60,9 +60,9 @@
           :key="item.value"
           type="button"
           class="routing-btn"
-          :class="{ active: xrayStore.routingMode === item.value }"
-          :disabled="xrayStore.routingLoading || tunStore.isTransitioning"
-          @click="$emit('change-routing-mode', item.value)"
+          :class="{ active: runtimeStore.routingMode === item.value }"
+          :disabled="runtimeStore.routingLoading || runtimeStore.isTunTransitioning"
+          @click="runtimeStore.changeRoutingMode(item.value)"
         >
           {{ item.label }}
         </button>
@@ -73,34 +73,35 @@
       <div class="panel-title-row">
         <div class="title-left">
           <span>网站测速</span>
-          <span v-if="batchLoading && batchProgress" class="batch-progress">{{ batchProgress }}</span>
+          <span v-if="operationStore.autoProgress" class="batch-progress">{{ operationStore.autoProgress }}</span>
         </div>
         <div class="title-actions">
           <IconButton
             tooltip="管理测速网站"
             :size="ICON_BUTTON_SIZE_SM"
             tone="default"
-            @click="$emit('open-speedtest-targets')"
+            @click="openModal('speedTestTargets')"
           >
             <Setting />
           </IconButton>
           <IconButton
-            :tooltip="batchLoading ? '停止自动优选' : '自动优选 (Alt+R)'"
+            :class="{ 'auto-running': operationStore.autoLoading }"
+            :tooltip="operationStore.autoLoading ? '点击停止自动优选 (Alt+R)' : '自动优选 (Alt+R)'"
             :size="ICON_BUTTON_SIZE_SM"
-            :tone="batchLoading ? 'danger' : 'success'"
-            :disabled="xrayStore.websiteSpeedTestLoading || speedTestDisabled"
-            @click="batchLoading ? $emit('cancel-batch-website-speed-test') : $emit('batch-website-speed-test')"
+            :tone="operationStore.autoLoading ? 'warning' : 'success'"
+            :working="operationStore.autoLoading"
+            :disabled="operationStore.websiteLoading"
+            @click="operationStore.autoLoading ? operationStore.cancelAutoWebsiteSpeedTest() : operationStore.runAutoWebsiteSpeedTest()"
           >
-            <Close v-if="batchLoading" />
-            <Compass v-else />
+            <Compass />
           </IconButton>
           <IconButton
             tooltip="网站测速"
             :size="ICON_BUTTON_SIZE_SM"
             tone="success"
-            :disabled="xrayStore.websiteSpeedTestLoading || speedTestDisabled || batchLoading"
-            :working="xrayStore.websiteSpeedTestLoading && !batchLoading"
-            @click="$emit('speed-test')"
+            :disabled="operationStore.websiteLoading || operationStore.autoLoading"
+            :working="operationStore.websiteLoading"
+            @click="operationStore.runWebsiteSpeedTest()"
           >
             <Aim />
           </IconButton>
@@ -117,25 +118,25 @@
             <AppIcon :src="r.icon" :name="r.name" :size="15" />
             <el-icon v-if="r.pinned" class="pin-mark"><StarFilled /></el-icon>
           </span>
-          <strong :class="r.latencyClass">{{ formatLatency(r.latency, xrayStore.websiteSpeedTestLoading) }}</strong>
+          <strong :class="r.latencyClass">{{ formatLatency(r.latency, operationStore.websiteLoading) }}</strong>
         </div>
       </div>
     </section>
 
     <section class="util-grid">
-      <button type="button" class="util-btn" @click="$emit('open-subscriptions')">
+      <button type="button" class="util-btn" @click="openModal('subscriptions')">
         <el-icon><Connection /></el-icon>
         <span>订阅管理</span>
       </button>
-      <button type="button" class="util-btn" @click="$emit('open-xray-config')">
+      <button type="button" class="util-btn" @click="openModal('xrayConfig')">
         <el-icon><Document /></el-icon>
         <span>Xray 配置</span>
       </button>
-      <button type="button" class="util-btn" @click="$emit('open-settings')">
+      <button type="button" class="util-btn" @click="openModal('settings')">
         <el-icon><Setting /></el-icon>
         <span>系统设置</span>
       </button>
-      <button type="button" class="util-btn" @click="$emit('open-runtime')">
+      <button type="button" class="util-btn" @click="runtimeStore.openRuntimeModal()">
         <el-icon><InfoFilled /></el-icon>
         <span>运行信息</span>
       </button>
@@ -145,36 +146,35 @@
 
 <script setup lang="ts">
 import { computed } from 'vue'
-import { Aim, Close, Compass, Connection, Document, InfoFilled, Setting, StarFilled, VideoPause, VideoPlay } from '@element-plus/icons-vue'
-import { useProxyStore, useSettingsStore, useTunStore, useXrayStore } from '@/stores'
-import { ICON_BUTTON_SIZE_SM } from '@/constants'
+import { Aim, Compass, Connection, Document, InfoFilled, Setting, StarFilled, VideoPause, VideoPlay } from '@element-plus/icons-vue'
+import { useOperationStore, useRuntimeStore, useSettingsStore } from '@/stores'
+import { openModal } from '@/composables'
+import { ICON_BUTTON_SIZE_SM, ROUTING_LABELS } from '@/constants'
 import { getLatencyClass, formatLatency } from '@/utils/formatters'
 import type { RoutingMode } from '@/types'
 import AppIcon from '@/components/AppIcon.vue'
 import IconButton from '@/components/IconButton.vue'
 
-const ROUTING_LABELS: Record<RoutingMode, string> = { rule: '规则', global: '全局', direct: '直连' }
 const routingModes = (Object.keys(ROUTING_LABELS) as RoutingMode[]).map(value => ({
   value,
   label: ROUTING_LABELS[value]
 }))
 
-const xrayStore = useXrayStore()
-const proxyStore = useProxyStore()
-const tunStore = useTunStore()
+const runtimeStore = useRuntimeStore()
 const settingsStore = useSettingsStore()
+const operationStore = useOperationStore()
 
 const takeoverHint = computed(() => {
-  if (tunStore.isTransitioning) return '切换中...'
-  if (tunStore.isEnabled) return 'root TUN'
-  if (proxyStore.systemProxyEnabled) return 'HTTP/SOCKS'
+  if (runtimeStore.isTunTransitioning) return '切换中...'
+  if (runtimeStore.isTunEnabled) return 'root TUN'
+  if (runtimeStore.proxyEnabled) return 'HTTP/SOCKS'
   return '仅本地端口'
 })
 
 const powerSubtitle = computed(() => {
-  if (!xrayStore.isRunning) return '点击启动核心'
-  const mode = tunStore.isEnabled ? 'TUN 接管' : (proxyStore.systemProxyEnabled ? '系统代理' : '本地端口')
-  return `${mode} · ${ROUTING_LABELS[xrayStore.routingMode]}`
+  if (!runtimeStore.isRunning) return '点击启动核心'
+  const mode = runtimeStore.isTunEnabled ? 'TUN 接管' : (runtimeStore.proxyEnabled ? '系统代理' : '本地端口')
+  return `${mode} · ${ROUTING_LABELS[runtimeStore.routingMode]}`
 })
 
 const speedCells = computed(() =>
@@ -183,27 +183,6 @@ const speedCells = computed(() =>
     latencyClass: getLatencyClass(r.latency, !!r.error)
   }))
 )
-
-defineProps<{
-  speedTestDisabled?: boolean
-  batchLoading?: boolean
-  batchProgress?: string
-}>()
-
-defineEmits<{
-  'toggle-power': []
-  'toggle-proxy': []
-  'toggle-tun': []
-  'change-routing-mode': [mode: RoutingMode]
-  'speed-test': []
-  'batch-website-speed-test': []
-  'cancel-batch-website-speed-test': []
-  'open-speedtest-targets': []
-  'open-subscriptions': []
-  'open-xray-config': []
-  'open-settings': []
-  'open-runtime': []
-}>()
 </script>
 
 <style scoped>
@@ -472,6 +451,11 @@ defineEmits<{
 .title-actions {
   display: flex;
   gap: 2px;
+}
+
+.title-actions :deep(.auto-running:hover:not(:disabled)) {
+  color: var(--danger);
+  background: var(--danger-light);
 }
 
 .speed-grid {

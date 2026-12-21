@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -44,6 +45,55 @@ type clearRes struct {
 	err     error
 }
 
+// broadcaster 是线程安全的非阻塞泛型发布订阅广播器（日志批次与流量路由 SSE 通道共用）。
+type broadcaster[T any] struct {
+	mu     sync.Mutex
+	closed bool
+	subs   map[chan T]struct{}
+}
+
+func newBroadcaster[T any]() broadcaster[T] {
+	return broadcaster[T]{subs: make(map[chan T]struct{})}
+}
+
+func (b *broadcaster[T]) subscribe(buf int) (<-chan T, func()) {
+	ch := make(chan T, buf)
+	b.mu.Lock()
+	if b.closed {
+		close(ch)
+		b.mu.Unlock()
+		return ch, func() {}
+	}
+	b.subs[ch] = struct{}{}
+	b.mu.Unlock()
+	return ch, func() {
+		b.mu.Lock()
+		delete(b.subs, ch)
+		b.mu.Unlock()
+	}
+}
+
+func (b *broadcaster[T]) send(v T) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for ch := range b.subs {
+		select {
+		case ch <- v:
+		default:
+		}
+	}
+}
+
+func (b *broadcaster[T]) closeAll() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.closed = true
+	for ch := range b.subs {
+		close(ch)
+	}
+	clear(b.subs)
+}
+
 // LogService 统一承接全站业务事件与内核日志：
 // 单一异步队列 → 200ms 批量折叠去重 → SQLite 持久化 → 实时推送给 SSE 订阅者。
 type LogService struct {
@@ -57,13 +107,12 @@ type LogService struct {
 	closed    atomic.Bool
 	closeOnce sync.Once
 
-	subMu sync.Mutex
-	subs  map[chan []model.Log]struct{}
+	logBus    broadcaster[[]model.Log]
+	accessBus broadcaster[AccessLog]
 
 	accessMu   sync.Mutex
 	accessSeq  uint64
 	accessRing []AccessLog
-	accessSubs map[chan AccessLog]struct{}
 }
 
 func NewLogService(db *gorm.DB, logFilePaths ...string) *LogService {
@@ -74,9 +123,9 @@ func NewLogService(db *gorm.DB, logFilePaths ...string) *LogService {
 		clearCh:      make(chan clearReq),
 		stopCh:       make(chan struct{}),
 		doneCh:       make(chan struct{}),
-		subs:         make(map[chan []model.Log]struct{}),
+		logBus:       newBroadcaster[[]model.Log](),
+		accessBus:    newBroadcaster[AccessLog](),
 		accessRing:   make([]AccessLog, 0, accessBufferCap),
-		accessSubs:   make(map[chan AccessLog]struct{}),
 	}
 	go s.worker()
 	return s
@@ -100,8 +149,10 @@ func (s *LogService) worker() {
 			return
 		}
 		collapsed := collapseBatch(batch)
-		if err := s.repo.CreateBatch(collapsed); err == nil {
-			s.broadcast(collapsed)
+		if err := s.repo.CreateBatch(collapsed); err != nil {
+			log.Printf("log: batch insert failed: %v", err)
+		} else {
+			s.logBus.send(collapsed)
 		}
 		batch = batch[:0]
 	}
@@ -172,52 +223,12 @@ func collapseBatch(entries []model.Log) []model.Log {
 }
 
 func (s *LogService) Subscribe() (<-chan []model.Log, func()) {
-	ch := make(chan []model.Log, 16)
-	s.subMu.Lock()
-	if s.closed.Load() {
-		close(ch)
-		s.subMu.Unlock()
-		return ch, func() {}
-	}
-	s.subs[ch] = struct{}{}
-	s.subMu.Unlock()
-
-	return ch, func() {
-		s.subMu.Lock()
-		delete(s.subs, ch)
-		s.subMu.Unlock()
-	}
-}
-
-func (s *LogService) broadcast(entries []model.Log) {
-	s.subMu.Lock()
-	defer s.subMu.Unlock()
-	if len(s.subs) == 0 {
-		return
-	}
-	payload := append([]model.Log(nil), entries...)
-	for ch := range s.subs {
-		select {
-		case ch <- payload:
-		default:
-		}
-	}
+	return s.logBus.subscribe(16)
 }
 
 func (s *LogService) closeSubscribers() {
-	s.subMu.Lock()
-	for ch := range s.subs {
-		close(ch)
-	}
-	clear(s.subs)
-	s.subMu.Unlock()
-
-	s.accessMu.Lock()
-	for ch := range s.accessSubs {
-		close(ch)
-	}
-	clear(s.accessSubs)
-	s.accessMu.Unlock()
+	s.logBus.closeAll()
+	s.accessBus.closeAll()
 }
 
 // RecordAccess 记录一条流量路由命中到内存环形缓冲并实时推送给 SSE 订阅者，不落 SQLite。
@@ -241,13 +252,8 @@ func (s *LogService) RecordAccess(inbound, target, outbound string, rejected boo
 	} else {
 		s.accessRing = append(s.accessRing, entry)
 	}
-	for ch := range s.accessSubs {
-		select {
-		case ch <- entry:
-		default:
-		}
-	}
 	s.accessMu.Unlock()
+	s.accessBus.send(entry)
 }
 
 // ListAccess 返回内存中的最近流量路由记录（按最新倒序）。
@@ -269,21 +275,7 @@ func (s *LogService) ClearAccess() {
 }
 
 func (s *LogService) SubscribeAccess() (<-chan AccessLog, func()) {
-	ch := make(chan AccessLog, 64)
-	s.accessMu.Lock()
-	if s.closed.Load() {
-		close(ch)
-		s.accessMu.Unlock()
-		return ch, func() {}
-	}
-	s.accessSubs[ch] = struct{}{}
-	s.accessMu.Unlock()
-
-	return ch, func() {
-		s.accessMu.Lock()
-		delete(s.accessSubs, ch)
-		s.accessMu.Unlock()
-	}
+	return s.accessBus.subscribe(64)
 }
 
 func (s *LogService) pruneExpired() {

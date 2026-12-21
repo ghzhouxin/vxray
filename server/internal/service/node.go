@@ -3,9 +3,6 @@ package service
 import (
 	"context"
 	"errors"
-	"fmt"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -49,16 +46,15 @@ type ProtocolOption struct {
 }
 
 type NodeService struct {
-	parentCtx context.Context
-	repo      *repository.NodeRepository
-	speedTest *speedtest.SpeedTest
-	xraySvc   *XrayService
-	cfg       *config.State
-	speedLog  *TaggedLogger
-	speedSlot TaskSlot
+	parentCtx   context.Context
+	repo        *repository.NodeRepository
+	speedTest   *speedtest.SpeedTest
+	xraySvc     *XrayService
+	cfg         *config.State
+	speedLog    *TaggedLogger
+	speedSlot   TaskSlot
+	websiteSlot TaskSlot
 }
-
-const progressChanBuffer = 100
 
 // speedResultFlushInterval 测速结果增量落库间隔。
 const speedResultFlushInterval = 3 * time.Second
@@ -96,19 +92,15 @@ func (s *NodeService) List(filter model.NodeFilter) ([]*model.Node, string, erro
 	return s.repo.FindByFilter(filter)
 }
 
-func (s *NodeService) StartSpeedTestJob(selection NodeSpeedTestSelection) error {
-	ctx, cancel, bus, ok := s.speedSlot.TryStart(s.parentCtx, &OperationProgress{
-		Type:    progressTypeNode,
-		Status:  "running",
-		Stage:   "prepare",
-		Message: "准备节点测速",
+func (s *NodeService) StartSpeedTestJob(selection NodeSpeedTestSelection) (*ProgressBus, error) {
+	initial := &OperationProgress{Type: progressTypeNode, Status: "running", Message: "准备节点测速"}
+	bus, ok := s.speedSlot.Run(s.parentCtx, progressTypeNode, "节点测速异常", s.speedLog, initial, func(ctx context.Context, bus *ProgressBus) {
+		s.runSpeedTestJob(ctx, selection, bus)
 	})
 	if !ok {
-		return ErrNodeSpeedTestRunning
+		return nil, ErrNodeSpeedTestRunning
 	}
-
-	go s.runSpeedTestJob(ctx, cancel, selection, bus)
-	return nil
+	return bus, nil
 }
 
 // CancelSpeedTest 取消当前进行中的节点测速任务，返回是否确实有任务被取消。
@@ -120,26 +112,8 @@ func (s *NodeService) ActiveSpeedTestProgress() *OperationProgress {
 	return s.speedSlot.ActiveProgress()
 }
 
-func (s *NodeService) SubscribeSpeedTestProgress() (<-chan OperationProgress, func()) {
-	return s.speedSlot.Subscribe()
-}
-
-func (s *NodeService) runSpeedTestJob(ctx context.Context, cancel context.CancelFunc, selection NodeSpeedTestSelection, bus *ProgressBus) {
+func (s *NodeService) runSpeedTestJob(ctx context.Context, selection NodeSpeedTestSelection, bus *ProgressBus) {
 	start := time.Now()
-	defer func() {
-		s.speedSlot.Finish(bus, cancel)
-		if r := recover(); r != nil {
-			message := fmt.Sprintf("节点测速异常: %v", r)
-			s.speedLog.Error("节点测速异常", map[string]any{"error": message})
-			bus.Publish(OperationProgress{
-				Type:    progressTypeNode,
-				Status:  "failed",
-				Stage:   "panic",
-				Error:   message,
-				Message: "节点测速异常",
-			}, true)
-		}
-	}()
 
 	by := "filter"
 	if len(selection.IDs) > 0 {
@@ -158,7 +132,6 @@ func (s *NodeService) runSpeedTestJob(ctx context.Context, cancel context.Cancel
 		bus.Publish(OperationProgress{
 			Type:    progressTypeNode,
 			Status:  "failed",
-			Stage:   "prepare",
 			Error:   err.Error(),
 			Message: "节点测速准备失败",
 		}, true)
@@ -169,7 +142,6 @@ func (s *NodeService) runSpeedTestJob(ctx context.Context, cancel context.Cancel
 		bus.Publish(OperationProgress{
 			Type:    progressTypeNode,
 			Status:  "empty",
-			Stage:   "empty",
 			Message: "当前筛选无可测速节点",
 		}, true)
 		logComplete(0, 0, 0)
@@ -179,7 +151,6 @@ func (s *NodeService) runSpeedTestJob(ctx context.Context, cancel context.Cancel
 	bus.Publish(OperationProgress{
 		Type:    progressTypeNode,
 		Status:  "running",
-		Stage:   "start",
 		Total:   len(nodes),
 		Message: "开始节点测速",
 	}, false)
@@ -187,19 +158,52 @@ func (s *NodeService) runSpeedTestJob(ctx context.Context, cancel context.Cancel
 	writer := newSpeedResultWriter(s.repo, s.speedLog)
 	defer writer.stopAndWait() // 兜底 panic 路径：完成末次落库
 
-	wrappedChan := s.createJobProgressWrapper(ctx, bus)
-	s.speedTest.TestNodes(ctx, toSpeedNodes(nodes), wrappedChan, writer.add)
+	total := len(nodes)
+	s.speedTest.TestNodes(ctx, toSpeedNodes(nodes), func(r speedtest.Result) {
+		completed, success, failed := writer.add(r)
+		bus.Publish(OperationProgress{
+			Type:      progressTypeNode,
+			Status:    "running",
+			Total:     total,
+			Completed: completed,
+			Success:   success,
+			Failed:    failed,
+			NodeID:    r.NodeID,
+			Latency:   r.Latency,
+			Error:     r.Error,
+			Message:   "节点测速中",
+		}, false)
+	})
 
+	// 先完成 SQLite 末次落库再发终态关闭 SSE，避免前端刷新节点列表时漏掉最后一批结果。
 	writer.stopAndWait()
 	success, failed := writer.stats()
 	if ctx.Err() != nil {
+		bus.Publish(OperationProgress{
+			Type:      progressTypeNode,
+			Status:    "cancelled",
+			Total:     total,
+			Completed: success + failed,
+			Success:   success,
+			Failed:    failed,
+			Message:   "节点测速已取消",
+		}, true)
 		s.speedLog.Info("节点测速已取消", map[string]any{
-			"total": len(nodes), "by": by, "success": success, "failed": failed,
+			"total": total, "by": by, "success": success, "failed": failed,
 			"duration_ms": time.Since(start).Milliseconds(),
 		})
 		return
 	}
-	logComplete(len(nodes), success, failed)
+	bus.Publish(OperationProgress{
+		Type:      progressTypeNode,
+		Status:    "success",
+		Total:     total,
+		Completed: success + failed,
+		Success:   success,
+		Failed:    failed,
+		Message:   "节点测速完成",
+	}, true)
+	logComplete(total, success, failed)
 }
 
 // speedResultWriter 收集测速结果并按固定间隔批量落库：
@@ -229,7 +233,7 @@ func newSpeedResultWriter(repo *repository.NodeRepository, logger *TaggedLogger)
 	return w
 }
 
-func (w *speedResultWriter) add(r speedtest.Result) {
+func (w *speedResultWriter) add(r speedtest.Result) (completed, success, failed int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.pending = append(w.pending, repository.LatencyUpdate{ID: r.NodeID, Latency: r.Latency})
@@ -238,6 +242,7 @@ func (w *speedResultWriter) add(r speedtest.Result) {
 	} else {
 		w.failed++
 	}
+	return w.success + w.failed, w.success, w.failed
 }
 
 func (w *speedResultWriter) loop() {
@@ -306,42 +311,6 @@ func uniqueUintIDs(ids []uint) []uint {
 	return result
 }
 
-func (s *NodeService) createJobProgressWrapper(ctx context.Context, bus *ProgressBus) chan speedtest.Progress {
-	wrappedChan := make(chan speedtest.Progress, progressChanBuffer)
-	go func() {
-		defer func() {
-			last := bus.Last()
-			if last == nil {
-				return
-			}
-			final := *last
-			if ctx.Err() != nil {
-				final.Status = "cancelled"
-				final.Stage = "cancelled"
-				final.Message = "节点测速已取消"
-			}
-			bus.Publish(final, true)
-		}()
-
-		for p := range wrappedChan {
-			bus.Publish(OperationProgress{
-				Type:      progressTypeNode,
-				Status:    "running",
-				Stage:     "node_done",
-				Total:     p.Total,
-				Completed: p.Completed,
-				Success:   p.Success,
-				Failed:    p.Failed,
-				NodeID:    p.NodeID,
-				Latency:   p.Latency,
-				Error:     p.ErrMsg,
-				Message:   "节点测速中",
-			}, false)
-		}
-	}()
-	return wrappedChan
-}
-
 func ToNodeInfo(node *model.Node) *NodeInfo {
 	if node == nil {
 		return nil
@@ -376,27 +345,20 @@ func (s *NodeService) SetActive(id uint) error {
 	return s.xraySvc.SetActiveNode(id)
 }
 
-func nodeToParsed(n *model.Node) *types.ParsedNode {
-	return &types.ParsedNode{
-		Name:      n.Name,
-		Protocol:  n.Protocol,
-		Address:   n.Address,
-		Port:      n.Port,
-		RawConfig: n.RawConfig,
-		Transport: n.Transport,
-	}
-}
-
 func (s *NodeService) Delete(id uint) error {
-	return s.repo.Delete(id)
-}
-
-func (s *NodeService) DeleteFailedNodes() (int64, error) {
-	return s.repo.DeleteByLatency(constants.LatencyTimeout)
+	err := s.repo.Delete(id)
+	if err == nil && s.cfg.ActiveNodeID() == id {
+		s.xraySvc.InvalidateActiveNodeCache()
+	}
+	return err
 }
 
 func (s *NodeService) DeleteFailedNodesByFilter(filter model.NodeFilter) (int64, error) {
-	return s.repo.DeleteByFilterAndLatency(filter, constants.LatencyTimeout)
+	count, err := s.repo.DeleteByFilterAndLatency(filter, constants.LatencyTimeout)
+	if err == nil && count > 0 {
+		s.xraySvc.InvalidateActiveNodeCache()
+	}
+	return count, err
 }
 
 func (s *NodeService) GetTopNodes(limit int) ([]*model.Node, error) {
@@ -427,16 +389,17 @@ func (s *NodeService) GetProtocols() []ProtocolOption {
 func toSpeedNodes(nodes []*model.Node) []speedtest.Node {
 	speedNodes := make([]speedtest.Node, len(nodes))
 	for i, n := range nodes {
+		node := n
 		var tlsHost string
-		if tlsCfg := n.Transport.TLS; n.Transport.Security == types.SecurityTLS && tlsCfg != nil {
+		if tlsCfg := node.Transport.TLS; node.Transport.Security == types.SecurityTLS && tlsCfg != nil {
 			tlsHost = tlsCfg.ServerName
 		}
 		speedNodes[i] = speedtest.Node{
-			ID:       n.ID,
-			Outbound: xray.BuildOutbound(nodeToParsed(n)),
-			Addr:     n.Address,
-			Port:     n.Port,
-			TLSHost:  tlsHost,
+			ID:            node.ID,
+			BuildOutbound: func() types.Map { return xray.BuildOutbound(node.ToParsed()) },
+			Addr:          node.Address,
+			Port:          node.Port,
+			TLSHost:       tlsHost,
 		}
 	}
 	return speedNodes
@@ -448,8 +411,8 @@ func (s *NodeService) listWithPinnedActiveNode(filter model.NodeFilter) ([]*mode
 		return nil, "", false, nil
 	}
 
-	activeNode, err := s.repo.FindByID(activeID)
-	if err != nil || activeNode == nil || !nodeMatchesFilter(activeNode, filter) {
+	activeNode, err := s.repo.FindMatchingByID(activeID, filter)
+	if err != nil || activeNode == nil {
 		return nil, "", false, nil
 	}
 
@@ -475,30 +438,4 @@ func (s *NodeService) listWithPinnedActiveNode(filter model.NodeFilter) ([]*mode
 	pinned = append(pinned, activeNode)
 	pinned = append(pinned, nodes...)
 	return pinned, nextCursor, true, nil
-}
-
-func nodeMatchesFilter(node *model.Node, filter model.NodeFilter) bool {
-	if filter.SubscriptionID > 0 && node.SubscriptionID != filter.SubscriptionID {
-		return false
-	}
-	if filter.Protocol != "" && node.Protocol != filter.Protocol {
-		return false
-	}
-	if filter.Keyword != "" && !nodeMatchesKeyword(node, filter.Keyword) {
-		return false
-	}
-	return true
-}
-
-// nodeMatchesKeyword 调用方保证 node 非 nil、keyword 非空。
-func nodeMatchesKeyword(node *model.Node, keyword string) bool {
-	lowerKeyword := strings.ToLower(keyword)
-	contains := func(text string) bool {
-		return strings.Contains(strings.ToLower(text), lowerKeyword)
-	}
-	if contains(node.Name) || contains(node.Address) || contains(node.Protocol) || contains(node.RawURL) {
-		return true
-	}
-	portStr := strconv.Itoa(node.Port)
-	return portStr == keyword || contains(portStr)
 }

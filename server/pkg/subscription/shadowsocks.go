@@ -44,17 +44,17 @@ func parseSS(nodeURL string) (*types.ParsedNode, error) {
 func extractSSConfig(encoded string) (*ssConfig, error) {
 	config := &ssConfig{}
 
-	if idx := strings.Index(encoded, "#"); idx != -1 {
-		if name, err := url.PathUnescape(encoded[idx+1:]); err == nil {
+	if before, frag, ok := strings.Cut(encoded, "#"); ok {
+		if name, err := url.PathUnescape(frag); err == nil {
 			config.Name = name
 		} else {
-			config.Name = encoded[idx+1:]
+			config.Name = frag
 		}
-		encoded = encoded[:idx]
+		encoded = before
 	}
-	if idx := strings.Index(encoded, "?"); idx != -1 {
-		config.PluginOpts = encoded[idx+1:]
-		encoded = encoded[:idx]
+	if before, query, ok := strings.Cut(encoded, "?"); ok {
+		config.PluginOpts = query
+		encoded = before
 	}
 
 	if err := parseSSServerInfo(encoded, config); err != nil {
@@ -82,33 +82,30 @@ func parseSSServerInfo(encoded string, config *ssConfig) error {
 	if strings.Contains(decodedStr, "@") {
 		return parseSSUserServerFormat(decodedStr, config)
 	}
-	// Decoded but no @ — treat as method:password (no host:port)
-	if setMethodPassword(config, decodedStr) {
-		return nil
-	}
 	return fmt.Errorf("ss: invalid format: %q", truncate(decodedStr, 50))
 }
 
 func setMethodPassword(config *ssConfig, s string) bool {
-	if !strings.Contains(s, ":") {
+	method, pass, ok := strings.Cut(s, ":")
+	if !ok {
 		return false
 	}
-	mp := strings.SplitN(s, ":", 2)
-	config.Method, config.Password = mp[0], mp[1]
+	config.Method, config.Password = method, pass
 	return true
 }
 
 func parseSSUserServerFormat(encoded string, config *ssConfig) error {
-	parts := strings.SplitN(encoded, "@", 2)
-	if len(parts) != 2 {
+	atIdx := strings.LastIndex(encoded, "@")
+	if atIdx <= 0 || atIdx == len(encoded)-1 {
 		return fmt.Errorf("ss: invalid user@server format: %q", truncate(encoded, 50))
 	}
+	userPart, serverPart := encoded[:atIdx], encoded[atIdx+1:]
 
-	if err := parseSSUserInfo(parts[0], config); err != nil {
+	if err := parseSSUserInfo(userPart, config); err != nil {
 		return err
 	}
 
-	if host, portStr, err := net.SplitHostPort(parts[1]); err == nil {
+	if host, portStr, err := net.SplitHostPort(serverPart); err == nil {
 		config.Host = host
 		config.Port = parseLeadingDigits(portStr)
 		return nil
@@ -116,12 +113,12 @@ func parseSSUserServerFormat(encoded string, config *ssConfig) error {
 
 	// 兼容尾部带杂质的端口（如 "example.com:443freenettirUnited"）；
 	// IPv6 [::1]:443text 的最后一个 : 是端口分隔符（方括号保护地址）
-	lastColon := strings.LastIndex(parts[1], ":")
+	lastColon := strings.LastIndex(serverPart, ":")
 	if lastColon == -1 {
-		return fmt.Errorf("ss: missing port in %q", truncate(parts[1], 50))
+		return fmt.Errorf("ss: missing port in %q", truncate(serverPart, 50))
 	}
-	config.Host = strings.Trim(parts[1][:lastColon], "[]")
-	config.Port = parseLeadingDigits(parts[1][lastColon+1:])
+	config.Host = strings.Trim(serverPart[:lastColon], "[]")
+	config.Port = parseLeadingDigits(serverPart[lastColon+1:])
 	return nil
 }
 
@@ -173,6 +170,11 @@ func truncate(s string, maxLen int) string {
 // parseSIP003PluginOpts 解析 SIP003 plugin 参数（; 分隔的 key=value 对，首段为插件名跳过）
 // v2ray-plugin 映射：mode=websocket→type=ws、mode=http→type=tcp+headerType=http、tls→security=tls
 func parseSIP003PluginOpts(opts string) url.Values {
+	if q, err := url.ParseQuery(opts); err == nil {
+		if plugin := q.Get("plugin"); plugin != "" {
+			opts = plugin
+		}
+	}
 	// 部分订阅源将 ; 编码为 %3B、= 编码为 %3D，先解码再分割
 	if decoded, err := url.PathUnescape(opts); err == nil {
 		opts = decoded
@@ -182,14 +184,13 @@ func parseSIP003PluginOpts(opts string) url.Values {
 		if i == 0 || part == "" {
 			continue // 跳过插件名和空段
 		}
-		idx := strings.Index(part, "=")
-		if idx == -1 {
+		key, value, hasEq := strings.Cut(part, "=")
+		if !hasEq {
 			if part == "tls" {
 				params.Set("security", types.SecurityTLS)
 			}
 			continue
 		}
-		key, value := part[:idx], part[idx+1:]
 		switch key {
 		case "mode":
 			switch value {
@@ -207,5 +208,5 @@ func parseSIP003PluginOpts(opts string) url.Values {
 }
 
 func applySSPluginSettings(config *ssConfig) {
-	config.Transport = buildTransport(parseSIP003PluginOpts(config.PluginOpts))
+	config.Transport = buildTransport(parseSIP003PluginOpts(config.PluginOpts), "")
 }

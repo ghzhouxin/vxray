@@ -1,9 +1,9 @@
 package subscription
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
-	"net/url"
 	"strings"
 
 	"v2ray-server/pkg/types"
@@ -19,9 +19,7 @@ func parseVMess(nodeURL string) (*types.ParsedNode, error) {
 }
 
 func isVMessAEADFormat(encoded string) bool {
-	if idx := strings.Index(encoded, "#"); idx != -1 {
-		encoded = encoded[:idx]
-	}
+	encoded, _, _ = strings.Cut(encoded, "#")
 	// AEAD: uuid@host:port，JSON: base64[尾部]，用 extractBase64 隔离前导 base64 块后判断 @ 位置
 	base64Part := extractBase64(encoded)
 	return len(base64Part) < len(encoded) && encoded[len(base64Part)] == '@'
@@ -76,11 +74,11 @@ func parseVMessJSON(encoded string) (*types.ParsedNode, error) {
 		return nil, fmt.Errorf("vmess json parse failed: %w", err)
 	}
 
-	port := normalizePort(utils.PortOf(config.Port))
+	port := cmp.Or(utils.PortOf(config.Port), DefaultPort)
 	if config.Add == "" {
 		return nil, fmt.Errorf("vmess: empty host")
 	}
-	security := firstNonEmpty(config.Scy, config.Security, DefaultSecurity)
+	security := cmp.Or(config.Scy, config.Security, DefaultSecurity)
 
 	return newParsedNode(
 		config.Ps,
@@ -98,7 +96,7 @@ func buildVMessTransport(config vmessJSONConfig) types.Transport {
 
 	if isVMessTLSEnabled(config.TLS) {
 		transport.Security = types.SecurityTLS
-		sni := firstNonEmpty(config.Sni, config.Host, config.Add)
+		sni := cmp.Or(config.Sni, config.Host, config.Add)
 		transport.TLS = &types.TLSConfig{
 			ServerName:           sni,
 			Fingerprint:          config.Fp,
@@ -110,15 +108,13 @@ func buildVMessTransport(config vmessJSONConfig) types.Transport {
 	}
 
 	switch transport.Network {
-	case types.NetworkWS:
+	case types.NetworkWS, types.NetworkHTTPUpgrade:
 		transport.WebSocket = buildWebSocket(config.Path, config.Host)
 	case types.NetworkGRPC:
-		serviceName := firstNonEmpty(config.ServiceName, config.Path) // 兼容旧版 v2rayN 用 Path 表示 serviceName
+		serviceName := cmp.Or(config.ServiceName, config.Path) // 兼容旧版 v2rayN 用 Path 表示 serviceName
 		transport.GRPC = buildGRPC(serviceName, config.Authority, config.Mode == "multi")
 	case types.NetworkXHTTP:
 		transport.XHTTP = buildXHTTP(config.Path, config.Host, config.Mode, config.Extra, "", "")
-	case types.NetworkHTTPUpgrade:
-		transport.WebSocket = buildWebSocket(config.Path, config.Host)
 	case types.NetworkTCP:
 		transport.TCP = buildTCP(normalizeHeaderType(config.Type), config.Path, config.Host)
 	}
@@ -145,34 +141,19 @@ func normalizeHeaderType(t string) string {
 }
 
 func parseVMessAEAD(encoded string) (*types.ParsedNode, error) {
-	u, err := url.Parse(types.PrefixVMess + encoded)
+	p, err := parseStandardURL(types.PrefixVMess+encoded, "vmess", "uuid")
 	if err != nil {
-		return nil, fmt.Errorf("vmess aead url parse failed: %w", err)
+		return nil, err
 	}
-
-	uuid := ""
-	if u.User != nil {
-		uuid = u.User.Username()
-	}
-	if uuid == "" {
-		return nil, fmt.Errorf("vmess: empty uuid")
-	}
-	host := u.Hostname()
-	if host == "" {
-		return nil, fmt.Errorf("vmess: empty host")
-	}
-	port := normalizePort(utils.PortOf(u.Port()))
-	name := firstNonEmpty(u.Fragment, host)
-	query := u.Query()
 	// AEAD: encryption 是 cipher，security 是 stream security（TLS/Reality），区别于 JSON 的 scy/security
-	cipher := firstNonEmpty(query.Get("encryption"), DefaultSecurity)
+	cipher := cmp.Or(p.query.Get("encryption"), DefaultSecurity)
 
 	return newParsedNode(
-		name,
+		p.name,
 		types.ProtocolVMess,
-		host,
-		port,
-		types.Map{"uuid": uuid, "security": cipher},
-		buildTransport(query),
+		p.host,
+		p.port,
+		types.Map{"uuid": p.cred, "security": cipher},
+		buildTransport(p.query, ""),
 	), nil
 }

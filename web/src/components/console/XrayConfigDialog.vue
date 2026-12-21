@@ -9,7 +9,7 @@
         <IconButton tooltip="恢复默认配置" :size="ICON_BUTTON_SIZE_SM" tone="muted" @click="handleResetDefault"><RefreshLeft /></IconButton>
         <IconButton tooltip="回滚到已保存版本" :size="ICON_BUTTON_SIZE_SM" tone="muted" @click="handleRevert"><Back /></IconButton>
         <span class="action-divider"></span>
-        <IconButton tooltip="保存配置 (⌘/Ctrl+S)" :size="ICON_BUTTON_SIZE_SM" tone="primary" :working="xrayConfigStore.loading" :disabled="xrayConfigStore.loading || !!jsonError" @click="save"><Check /></IconButton>
+        <IconButton tooltip="保存配置 (⌘/Ctrl+S)" :size="ICON_BUTTON_SIZE_SM" tone="primary" :working="saving" :disabled="saving || !!jsonError" @click="save"><Check /></IconButton>
       </div>
     </div>
     <div v-if="jsonError" class="editor-error-bar">⚠ {{ jsonError }}</div>
@@ -22,23 +22,27 @@ import { json } from '@codemirror/lang-json'
 import { EditorState } from '@codemirror/state'
 import { codeFolding, foldGutter } from '@codemirror/language'
 import { EditorView } from '@codemirror/view'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Back, Check, CircleCheck, Operation, RefreshLeft } from '@element-plus/icons-vue'
-import { useXrayConfigStore } from '@/stores'
+import { xrayApi } from '@/api'
 import { ICON_BUTTON_SIZE_SM } from '@/constants'
+import { withLoading } from '@/utils/async'
 import { formatJsonString, formatJsonError } from '@/utils/formatters'
-import { msg } from '@/utils/message'
+import { handleError, msg } from '@/utils/message'
 import AppDialog from '@/components/AppDialog.vue'
 import IconButton from '@/components/IconButton.vue'
 
 const props = defineProps<{ modelValue: boolean }>()
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
-  save: []
+  saved: []
 }>()
 
-const xrayConfigStore = useXrayConfigStore()
-const dirty = computed(() => xrayConfigStore.xrayConfigText !== xrayConfigStore.originalXrayConfigText)
+const configText = ref('')
+const originalText = ref('')
+const defaultText = ref('')
+const saving = ref(false)
+const dirty = computed(() => configText.value !== originalText.value)
 
 const editorRef = ref<HTMLElement>()
 const jsonError = ref('')
@@ -72,7 +76,7 @@ function ensureEditor() {
   editor = new EditorView({
     parent: editorRef.value,
     state: EditorState.create({
-      doc: xrayConfigStore.xrayConfigText,
+      doc: configText.value,
       extensions: [
         json(),
         codeFolding(),
@@ -85,13 +89,13 @@ function ensureEditor() {
         EditorView.updateListener.of(update => {
           if (!update.docChanged) return
           const next = update.state.doc.toString()
-          xrayConfigStore.xrayConfigText = next
+          configText.value = next
           validateContent(next)
         }),
       ]
     })
   })
-  validateContent(xrayConfigStore.xrayConfigText)
+  if (configText.value) validateContent(configText.value)
 }
 
 function destroyEditor() {
@@ -116,35 +120,56 @@ function validateContent(value: string) {
 }
 
 function validate() {
-  validateContent(xrayConfigStore.xrayConfigText)
+  if (configText.value) validateContent(configText.value)
 }
 
 function handleFormat() {
-  if (!validateContent(xrayConfigStore.xrayConfigText)) return
-  xrayConfigStore.xrayConfigText = formatJsonString(xrayConfigStore.xrayConfigText)
+  if (!validateContent(configText.value)) return
+  configText.value = formatJsonString(configText.value)
 }
 
 function handleResetDefault() {
-  xrayConfigStore.restoreDefaultXrayConfig()
+  configText.value = defaultText.value
   msg.success('已恢复默认配置，请保存以生效')
 }
 
 function handleRevert() {
-  xrayConfigStore.resetXrayConfig()
+  configText.value = originalText.value
 }
 
 async function save() {
-  if (!validateContent(xrayConfigStore.xrayConfigText)) return
-  emit('save')
+  if (!validateContent(configText.value)) return
+  try {
+    const res = await withLoading(saving, () => xrayApi.saveConfig(configText.value))
+    originalText.value = configText.value
+    if (res?.warning) msg.warning(res.warning)
+    else msg.success(res?.restarted ? '配置已保存并重启生效' : '配置已保存')
+    emit('saved')
+  } catch (e) {
+    handleError(e, '保存失败')
+  }
+}
+
+async function loadConfig() {
+  try {
+    const [content, def] = await Promise.all([xrayApi.getConfig(), xrayApi.getDefaultConfig()])
+    configText.value = content.content
+    originalText.value = content.content
+    defaultText.value = def.content
+    if (configText.value) validateContent(configText.value)
+  } catch (e) {
+    handleError(e, '加载 Xray 配置失败')
+  }
 }
 
 watch(
   () => props.modelValue,
   value => {
     if (value) {
-      queueMicrotask(() => {
+      if (!configText.value || !dirty.value) loadConfig()
+      nextTick(() => {
         ensureEditor()
-        syncEditorContent(xrayConfigStore.xrayConfigText)
+        syncEditorContent(configText.value)
       })
       return
     }
@@ -153,7 +178,7 @@ watch(
   { immediate: true }
 )
 
-watch(() => xrayConfigStore.xrayConfigText, syncEditorContent)
+watch(configText, syncEditorContent)
 
 onBeforeUnmount(destroyEditor)
 </script>

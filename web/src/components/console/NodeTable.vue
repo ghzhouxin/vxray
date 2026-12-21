@@ -1,5 +1,5 @@
 <template>
-  <div class="node-table-shell" @scroll="handleScroll">
+  <div ref="shellRef" class="node-table-shell" @scroll="handleScroll">
     <table class="node-table">
       <colgroup>
         <col class="col-name" />
@@ -26,7 +26,7 @@
           :key="row.id"
           class="node-row"
           :class="{ active: isCurrentRunning(row), selected: isSelectedStopped(row) }"
-          @click="emit('use-node', row)"
+          @click="nodeStore.useNode(row, () => operationStore.runWebsiteSpeedTest({ silent: true }))"
         >
           <td :title="row.name">
             <div class="node-name">
@@ -38,10 +38,10 @@
           <td class="node-transport" :title="row.transportLabel">{{ row.transportLabel }}</td>
           <td class="node-latency" :class="getLatencyClass(row.latency)">{{ formatLatency(row.latency) }}</td>
           <td class="actions-col" @click.stop>
-            <IconButton class="row-action" tooltip="测速" :disabled="speedTestRunning" tone="primary" :size="ICON_BUTTON_SIZE_SM" @click="emit('speed-test-node', row)">
+            <IconButton class="row-action" tooltip="测速" :disabled="operationStore.running" tone="primary" :size="ICON_BUTTON_SIZE_SM" @click="operationStore.testNode(row)">
               <Aim />
             </IconButton>
-            <IconButton class="row-action" tooltip="删除" tone="danger" :size="ICON_BUTTON_SIZE_SM" @click="emit('delete-node', row)">
+            <IconButton class="row-action" tooltip="删除" tone="danger" :size="ICON_BUTTON_SIZE_SM" @click="nodeStore.removeNode(row)">
               <Delete />
             </IconButton>
             <IconButton class="row-action" tooltip="查看详情" tone="muted" :size="ICON_BUTTON_SIZE_SM" @click="emit('show-detail', row)">
@@ -52,85 +52,75 @@
         <tr v-if="bottomPadding > 0" class="spacer-row"><td :colspan="6" :style="{ height: `${bottomPadding}px` }"></td></tr>
       </tbody>
     </table>
-    <div v-if="!loading && !nodes.length" class="table-empty">
-      <span>{{ hasActiveFilter ? '无匹配节点' : '暂无节点数据' }}</span>
-      <button v-if="hasActiveFilter" type="button" class="vx-mini-btn" @click="resetFilters">重置筛选</button>
+    <div v-if="!nodeStore.loading && !nodeStore.nodes.length" class="table-empty">
+      <span>{{ nodeStore.hasActiveFilter ? '无匹配节点' : '暂无节点数据' }}</span>
+      <button v-if="nodeStore.hasActiveFilter" type="button" class="vx-mini-btn" @click="nodeStore.resetFilter()">重置筛选</button>
     </div>
-    <div v-if="loadingMore" class="table-loading">正在加载更多...</div>
+    <div v-if="nodeStore.loadingMore" class="table-loading">正在加载更多...</div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
+import { useResizeObserver } from '@vueuse/core'
 import { Aim, Delete, InfoFilled } from '@element-plus/icons-vue'
 import IconButton from '@/components/IconButton.vue'
-import { useNodeStore, useOperationStore, useXrayStore } from '@/stores'
+import { useNodeStore, useOperationStore, useRuntimeStore } from '@/stores'
 import { formatTransportDetail, getLatencyClass, formatLatency } from '@/utils/formatters'
+import { handleError } from '@/utils/message'
 import { NODE_ROW_HEIGHT, NODE_OVERSCAN, NODE_LOAD_MORE_THRESHOLD, NODE_VIEWPORT_HEIGHT_DEFAULT, ICON_BUTTON_SIZE_SM } from '@/constants'
 import type { Node } from '@/types'
 
-const props = defineProps<{
-  nodes: Node[]
-  loading: boolean
-  loadingMore: boolean
-  hasMore: boolean
-}>()
-
 const nodeStore = useNodeStore()
-const xrayStore = useXrayStore()
+const runtimeStore = useRuntimeStore()
 const operationStore = useOperationStore()
-function isCurrentRunning(node: Node) { return xrayStore.isRunning && xrayStore.currentNode?.id === node.id }
-function isSelectedStopped(node: Node) { return !xrayStore.isRunning && xrayStore.currentNode?.id === node.id }
-const speedTestRunning = computed(() => operationStore.running)
-const hasActiveFilter = computed(() =>
-  Boolean(
-    nodeStore.filter.keyword ||
-    nodeStore.filter.protocol ||
-    nodeStore.filter.subscriptionId ||
-    nodeStore.filter.latencyStatuses?.length
-  )
-)
-function resetFilters() {
-  nodeStore.filter.keyword = undefined
-  nodeStore.filter.protocol = undefined
-  nodeStore.filter.subscriptionId = undefined
-  nodeStore.filter.latencyStatuses = undefined
-}
+function isCurrentRunning(node: Node) { return runtimeStore.isRunning && runtimeStore.currentNode?.id === node.id }
+function isSelectedStopped(node: Node) { return !runtimeStore.isRunning && runtimeStore.currentNode?.id === node.id }
 
 const emit = defineEmits<{
-  'use-node': [node: Node]
-  'speed-test-node': [node: Node]
-  'delete-node': [node: Node]
   'show-detail': [node: Node]
-  'load-more': []
 }>()
 
+const shellRef = ref<HTMLElement>()
 const rowHeight = NODE_ROW_HEIGHT // 必须匹配 CSS --row-height-lg
 const overscan = NODE_OVERSCAN
 const scrollTop = ref(0)
 const viewportHeight = ref(NODE_VIEWPORT_HEIGHT_DEFAULT)
 
+useResizeObserver(shellRef, entries => {
+  const height = entries[0]?.contentRect.height
+  if (height) viewportHeight.value = height
+})
+
+watch(() => nodeStore.nodes.length, len => {
+  const maxScroll = Math.max(0, len * rowHeight - viewportHeight.value)
+  if (scrollTop.value > maxScroll && shellRef.value) {
+    shellRef.value.scrollTop = 0
+    scrollTop.value = 0
+  }
+})
+
 const visibleStart = computed(() => Math.max(0, Math.floor(scrollTop.value / rowHeight) - overscan))
 const visibleCount = computed(() => Math.ceil(viewportHeight.value / rowHeight) + overscan * 2)
-const visibleEnd = computed(() => Math.min(props.nodes.length, visibleStart.value + visibleCount.value))
+const visibleEnd = computed(() => Math.min(nodeStore.nodes.length, visibleStart.value + visibleCount.value))
 const visibleRows = computed(() => {
   const start = visibleStart.value
   const end = visibleEnd.value
   if (start >= end) return []
-  return props.nodes.slice(start, end).map(node => ({
+  return nodeStore.nodes.slice(start, end).map(node => ({
     ...node,
     transportLabel: formatTransportDetail(node)
   }))
 })
 const topPadding = computed(() => visibleStart.value * rowHeight)
-const bottomPadding = computed(() => Math.max(0, (props.nodes.length - visibleEnd.value) * rowHeight))
+const bottomPadding = computed(() => Math.max(0, (nodeStore.nodes.length - visibleEnd.value) * rowHeight))
 
 function handleScroll(event: Event) {
   const el = event.target as HTMLElement
   scrollTop.value = el.scrollTop
   viewportHeight.value = el.clientHeight
-  if (props.hasMore && !props.loadingMore && el.scrollTop + el.clientHeight >= el.scrollHeight - NODE_LOAD_MORE_THRESHOLD) {
-    emit('load-more')
+  if (nodeStore.hasMore && !nodeStore.loadingMore && el.scrollTop + el.clientHeight >= el.scrollHeight - NODE_LOAD_MORE_THRESHOLD) {
+    nodeStore.loadMoreNodes().catch(e => handleError(e, '加载更多节点失败'))
   }
 }
 </script>

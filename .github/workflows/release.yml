@@ -29,7 +29,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.26'
+          go-version-file: server/go.mod
           cache-dependency-path: server/go.sum
 
       - name: Setup Node.js
@@ -38,22 +38,21 @@ jobs:
           node-version: '20'
           cache-dependency-path: web/package-lock.json
 
-      - name: Build Backend
-        run: |
-          cd server
-          go build -o vxray ./cmd
-
       - name: Build Frontend
         run: |
           cd web
           npm ci
           npm run build
 
+      - name: Build Backend
+        run: |
+          cd server
+          go build -o vxray ./cmd
+
       - name: Create Archive
         run: |
-          mkdir -p dist/web
+          mkdir -p dist
           cp server/vxray dist/
-          cp -r web/dist/* dist/web/
           tar -czvf vxray-${{ matrix.target }}.tar.gz -C dist .
 
       - name: Upload Artifact

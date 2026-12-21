@@ -1,6 +1,10 @@
 package constants
 
-import "time"
+import (
+	"time"
+
+	"v2ray-server/pkg/types"
+)
 
 const (
 	LatencyTimeout  = -1
@@ -16,9 +20,9 @@ const (
 
 func LatencyStatus(latency int64) string {
 	switch {
-	case latency >= 1:
+	case latency >= LatencyMinValid:
 		return LatencyStatusAvailable
-	case latency == -1:
+	case latency == LatencyTimeout:
 		return LatencyStatusTimeout
 	default:
 		return LatencyStatusPending
@@ -52,10 +56,14 @@ const (
 )
 
 const (
-	LevelDebug = "debug"
 	LevelInfo  = "info"
 	LevelWarn  = "warn"
 	LevelError = "error"
 )
 
-var NodeProtocols = []string{"vless", "vmess", "trojan", "shadowsocks"}
+var NodeProtocols = []string{
+	types.ProtocolVLESS,
+	types.ProtocolVMess,
+	types.ProtocolTrojan,
+	types.ProtocolShadowsocks,
+}

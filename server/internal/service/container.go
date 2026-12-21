@@ -16,15 +16,6 @@ import (
 	"gorm.io/gorm"
 )
 
-type geoConfig struct{ cfg *config.State }
-
-func (c geoConfig) GeoIPPath() string   { return c.cfg.SystemMeta().Paths.GeoIP }
-func (c geoConfig) GeoSitePath() string { return c.cfg.SystemMeta().Paths.GeoSite }
-func (c geoConfig) GeoDir() string      { return c.cfg.SystemMeta().Paths.GeoDir }
-func (c geoConfig) GeoUpdateURL() (string, string, bool) {
-	return c.cfg.GeoUpdateURL()
-}
-
 type Container struct {
 	Config       *config.State
 	Log          *LogService
@@ -49,8 +40,9 @@ func Init(db *gorm.DB, cfg *config.State) (*Container, error) {
 
 	paths := cfg.SystemMeta().Paths
 	meta := cfg.SystemMeta().Xray
+	ctx, cancel := context.WithCancel(context.Background())
 	logSvc := NewLogService(db, paths.XrayLogPath, paths.TunLogPath, paths.ServerLogPath)
-	subSvc := NewSubscriptionService(db, logSvc, nodeRepo)
+	subSvc := NewSubscriptionService(ctx, db, logSvc, nodeRepo)
 
 	// user / root 两个 Manager 只差身份、日志路径与 pid 路径；构造逻辑复用一处，
 	// 「只把 warn/error 入库」的过滤规则也就只有一份（xray 日志量极大，TUN 模式尤甚）。
@@ -79,10 +71,6 @@ func Init(db *gorm.DB, cfg *config.State) (*Container, error) {
 	rootMgr.CleanupStale(paths.TunConfigPath)
 	logSvc.TruncateFiles() // 残留进程已回收，清空上一次运行的日志文件
 
-	if err := xray.InjectAPIConfig(paths.XrayConfigPath, meta.APIPort); err != nil {
-		return nil, fmt.Errorf("inject xray api config: %w", err)
-	}
-
 	proxyMgr := proxy.NewManager(proxy.Options{
 		HTTPPort:  constants.ProxyHTTPPort,
 		SOCKSPort: constants.ProxySOCKSPort,
@@ -94,12 +82,16 @@ func Init(db *gorm.DB, cfg *config.State) (*Container, error) {
 			return ports.HTTPPort, ports.SOCKSPort
 		},
 	})
-	ctx, cancel := context.WithCancel(context.Background())
-	xraySvc := NewXrayService(ctx, nodeRepo, cfg, logSvc, userMgr, rootMgr, proxyMgr)
+	xraySvc := NewXrayService(nodeRepo, cfg, logSvc, userMgr, rootMgr, proxyMgr)
 	userMgr.SetCrashCallback(xraySvc.handleCrash)
 	rootMgr.SetCrashCallback(xraySvc.handleRootCrash)
 	nodeSvc := NewNodeService(ctx, xraySvc, nodeRepo, cfg, logSvc)
-	geoMgr := geo.NewManager(geoConfig{cfg: cfg})
+	geoMgr := geo.NewManager(geo.Options{
+		GeoIP:       paths.GeoIP,
+		GeoSite:     paths.GeoSite,
+		GeoDir:      paths.GeoDir,
+		URLProvider: cfg.GeoUpdateURL,
+	})
 
 	c := &Container{
 		Config:       cfg,

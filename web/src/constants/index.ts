@@ -32,3 +32,9 @@ export const NO_AVAILABLE_NODE = '暂无可用节点'
 export const SPEED_TEST_FAILED = '测速失败'
 export const ALL_OPTION_LABEL = '全部'
 export const ALL_OPTION_VALUE = ''
+
+export const ROUTING_LABELS: Record<'rule' | 'global' | 'direct', string> = {
+  rule: '规则',
+  global: '全局',
+  direct: '直连'
+}

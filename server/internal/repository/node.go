@@ -1,13 +1,14 @@
 package repository
 
 import (
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
 
 	"v2ray-server/internal/constants"
 	"v2ray-server/internal/model"
-	"v2ray-server/pkg/utils"
 
 	"gorm.io/gorm"
 )
@@ -85,10 +86,7 @@ func (r *NodeRepository) FindExistingIdentityKeys(nodes []*model.Node) (map[stri
 	}
 
 	for start := 0; start < len(endpoints); start += constants.NodeBatchSize {
-		end := start + constants.NodeBatchSize
-		if end > len(endpoints) {
-			end = len(endpoints)
-		}
+		end := min(start+constants.NodeBatchSize, len(endpoints))
 		batch := endpoints[start:end]
 
 		placeholders := make([]string, len(batch))
@@ -111,11 +109,6 @@ func (r *NodeRepository) FindExistingIdentityKeys(nodes []*model.Node) (map[stri
 	}
 
 	return keys, nil
-}
-
-func (r *NodeRepository) CountBySubscription(subscriptionID uint) (int64, error) {
-	var count int64
-	return count, r.db.Model(&model.Node{}).Where("subscription_id = ?", subscriptionID).Count(&count).Error
 }
 
 type NodeSummaryCounts struct {
@@ -181,15 +174,19 @@ func batchUpdateLatencyChunk(db *gorm.DB, updates []LatencyUpdate) error {
 }
 
 func (r *NodeRepository) Delete(id uint) error { return r.db.Delete(&model.Node{}, id).Error }
-func (r *NodeRepository) DeleteByLatency(latency int64) (int64, error) {
-	result := r.db.Where("latency = ?", latency).Delete(&model.Node{})
-	return result.RowsAffected, result.Error
-}
 func (r *NodeRepository) DeleteByFilterAndLatency(filter model.NodeFilter, latency int64) (int64, error) {
 	query := r.db.Model(&model.Node{}).Where("latency = ?", latency)
 	query = r.applySubscriptionFilter(query, filter)
 	result := query.Delete(&model.Node{})
 	return result.RowsAffected, result.Error
+}
+
+func (r *NodeRepository) FindMatchingByID(id uint, filter model.NodeFilter) (*model.Node, error) {
+	var node model.Node
+	if err := r.buildFilteredQuery(filter).Where("id = ?", id).First(&node).Error; err != nil {
+		return nil, err
+	}
+	return &node, nil
 }
 
 func (r *NodeRepository) buildFilteredQuery(filter model.NodeFilter) *gorm.DB {
@@ -208,22 +205,18 @@ func (r *NodeRepository) applySubscriptionFilter(query *gorm.DB, filter model.No
 	if filter.Protocol != "" {
 		query = query.Where("protocol = ?", filter.Protocol)
 	}
-	if filter.Keyword != "" {
-		keyword := "%" + strings.TrimSpace(filter.Keyword) + "%"
-		portValue, portErr := strconv.Atoi(strings.TrimSpace(filter.Keyword))
+	if kw := strings.TrimSpace(filter.Keyword); kw != "" {
+		like := "%" + kw + "%"
 		conditions := []string{
 			"name LIKE ?",
 			"address LIKE ?",
 			"protocol LIKE ?",
 			"raw_url LIKE ?",
 		}
-		args := []any{keyword, keyword, keyword, keyword}
-		if portErr == nil {
+		args := []any{like, like, like, like}
+		if portValue, err := strconv.Atoi(kw); err == nil {
 			conditions = append(conditions, "port = ?")
 			args = append(args, portValue)
-		} else {
-			conditions = append(conditions, "CAST(port AS TEXT) LIKE ?")
-			args = append(args, keyword)
 		}
 		query = query.Where("("+strings.Join(conditions, " OR ")+")", args...)
 	}
@@ -269,16 +262,30 @@ func (r *NodeRepository) applyNodeCursor(query *gorm.DB, cursorValue string) *go
 }
 
 func encodeNodeCursor(node *model.Node) (string, error) {
-	return utils.EncodeCursor(nodeCursor{
+	data, err := json.Marshal(nodeCursor{
 		ID:          node.ID,
 		Latency:     node.Latency,
 		LatencyRank: node.LatencyRank,
 	})
+	if err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(data), nil
 }
 
 func decodeNodeCursor(value string) (nodeCursor, bool) {
+	if value == "" {
+		return nodeCursor{}, false
+	}
+	data, err := base64.RawURLEncoding.DecodeString(value)
+	if err != nil {
+		return nodeCursor{}, false
+	}
 	var cursor nodeCursor
-	return cursor, utils.DecodeCursor(value, &cursor)
+	if err := json.Unmarshal(data, &cursor); err != nil {
+		return nodeCursor{}, false
+	}
+	return cursor, true
 }
 
 func latencyRank(latency int64) int {
@@ -298,18 +305,18 @@ type nodeEndpoint struct {
 }
 
 func collectNodeEndpoints(nodes []*model.Node) []nodeEndpoint {
-	seen := make(map[string]struct{})
+	seen := make(map[nodeEndpoint]struct{}, len(nodes))
 	endpoints := make([]nodeEndpoint, 0, len(nodes))
 	for _, node := range nodes {
 		if node == nil {
 			continue
 		}
-		key := fmt.Sprintf("%s:%d", node.Address, node.Port)
-		if _, exists := seen[key]; exists {
+		ep := nodeEndpoint{Address: node.Address, Port: node.Port}
+		if _, exists := seen[ep]; exists {
 			continue
 		}
-		seen[key] = struct{}{}
-		endpoints = append(endpoints, nodeEndpoint{Address: node.Address, Port: node.Port})
+		seen[ep] = struct{}{}
+		endpoints = append(endpoints, ep)
 	}
 	return endpoints
 }

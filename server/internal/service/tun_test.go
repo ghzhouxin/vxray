@@ -1,7 +1,6 @@
 package service
 
 import (
-	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -18,6 +17,7 @@ func newTestXrayEnv(t *testing.T, userBinary string) (*XrayService, func()) {
 	home := t.TempDir()
 	t.Setenv("VXRAY_HOME", home)
 	t.Setenv("VXRAY_XRAY_BINARY", userBinary)
+	t.Setenv("VXRAY_XRAY_API_PORT", "28890")
 
 	dbPath := filepath.Join(home, "data", "vxray.db")
 	if err := os.MkdirAll(filepath.Dir(dbPath), 0755); err != nil {
@@ -44,7 +44,7 @@ func newTestXrayEnv(t *testing.T, userBinary string) (*XrayService, func()) {
 	userMgr := xray.NewManager(xray.Options{Binary: userBinary})
 	rootMgr := xray.NewManager(xray.Options{Binary: userBinary, AsRoot: true})
 
-	xraySvc := NewXrayService(context.Background(), repository.NewNodeRepository(db), cfg, logSvc, userMgr, rootMgr, nil)
+	xraySvc := NewXrayService(repository.NewNodeRepository(db), cfg, logSvc, userMgr, rootMgr, nil)
 
 	cleanup := func() {
 		_ = xraySvc.Close()
@@ -62,8 +62,11 @@ func TestFallbackToUserRestoresUserXray(t *testing.T) {
 	xraySvc, cleanup := newTestXrayEnv(t, fakeBin)
 	defer cleanup()
 
-	if err := xraySvc.fallbackToUser(); err != nil {
-		t.Fatalf("fallbackToUser failed: %v", err)
+	xraySvc.opMu.Lock()
+	err := xraySvc.fallbackToUserLocked()
+	xraySvc.opMu.Unlock()
+	if err != nil {
+		t.Fatalf("fallbackToUserLocked failed: %v", err)
 	}
 	if !xraySvc.Status() {
 		t.Fatalf("expected user xray running after fallback")

@@ -66,7 +66,7 @@ func rootPids(configPath string) []int {
 // EPERM 恰说明进程存在（仅无发信号权限），ESRCH 才是消失；故 nil/EPERM 均视为存活。
 func rootAlive(pid int) bool {
 	err := syscall.Kill(pid, 0)
-	return err == nil || err == syscall.EPERM
+	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
 // killRoot 以 root 身份对 pid 发信号，失败时附带 sudo 输出便于定位权限配置问题。

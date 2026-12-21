@@ -6,30 +6,32 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"sync"
 
 	"v2ray-server/pkg/utils"
 )
 
-type Config interface {
-	GeoIPPath() string
-	GeoSitePath() string
-	GeoDir() string
-	GeoUpdateURL() (geoIP, geoSite string, ok bool)
+type Options struct {
+	GeoIP       string
+	GeoSite     string
+	GeoDir      string
+	URLProvider func() (geoIP, geoSite string, ok bool)
 }
 
 type Manager struct {
+	mu     sync.Mutex
 	client *http.Client
-	cfg    Config
+	opts   Options
 }
 
-func NewManager(cfg Config) *Manager {
-	return &Manager{cfg: cfg, client: utils.LongRunningHTTPClient()}
+func NewManager(opts Options) *Manager {
+	return &Manager{opts: opts, client: utils.LongRunningHTTPClient()}
 }
 
 func (m *Manager) GetFileInfo() map[string]any {
-	info := map[string]any{"data_dir": m.cfg.GeoDir()}
-	m.addFileInfo(info, "geoip", m.cfg.GeoIPPath())
-	m.addFileInfo(info, "geosite", m.cfg.GeoSitePath())
+	info := map[string]any{"data_dir": m.opts.GeoDir}
+	m.addFileInfo(info, "geoip", m.opts.GeoIP)
+	m.addFileInfo(info, "geosite", m.opts.GeoSite)
 	return info
 }
 
@@ -44,14 +46,20 @@ func (m *Manager) addFileInfo(info map[string]any, name, path string) {
 }
 
 func (m *Manager) DownloadAll(ctx context.Context) error {
-	geoIP, geoSite, ok := m.cfg.GeoUpdateURL()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.opts.URLProvider == nil {
+		return fmt.Errorf("geo url provider not configured")
+	}
+	geoIP, geoSite, ok := m.opts.URLProvider()
 	if !ok {
 		return fmt.Errorf("unknown geo source")
 	}
-	if err := m.download(ctx, geoIP, m.cfg.GeoIPPath()); err != nil {
+	if err := m.download(ctx, geoIP, m.opts.GeoIP); err != nil {
 		return fmt.Errorf("download geoip: %w", err)
 	}
-	if err := m.download(ctx, geoSite, m.cfg.GeoSitePath()); err != nil {
+	if err := m.download(ctx, geoSite, m.opts.GeoSite); err != nil {
 		return fmt.Errorf("download geosite: %w", err)
 	}
 	return nil
@@ -59,9 +67,7 @@ func (m *Manager) DownloadAll(ctx context.Context) error {
 
 func (m *Manager) download(ctx context.Context, url, path string) error {
 	tmpFile := path + ".tmp"
-	if _, err := os.Stat(tmpFile); err == nil {
-		os.Remove(tmpFile)
-	}
+	_ = os.Remove(tmpFile)
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {

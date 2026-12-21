@@ -2,15 +2,19 @@ import { defineStore } from 'pinia'
 import { ref, reactive, computed } from 'vue'
 import { nodeApi } from '@/api'
 import { LATENCY_TIMEOUT, NODE_PAGE_SIZE } from '@/constants'
-import { withLoading } from '@/utils/async'
+import { executeAction } from '@/utils/async'
+import { useRuntimeStore } from './runtime'
 import type { ConsoleSnapshot, Node, NodeFilterBase, NodeListQuery, OperationProgress, ProtocolOption } from '@/types'
 
 export const useNodeStore = defineStore('node', () => {
   const nodes = ref<Node[]>([])
   const protocols = ref<ProtocolOption[]>([])
+  const summary = reactive({ all: 0, available: 0, pending: 0, timeout: 0 })
   const loading = ref(false)
   const loadingMore = ref(false)
+  const deletingFailed = ref(false)
   const nextCursor = ref('')
+  let requestSeq = 0
 
   const filter = reactive<NodeListQuery>({})
 
@@ -19,35 +23,52 @@ export const useNodeStore = defineStore('node', () => {
     if (filter.keyword) result.keyword = filter.keyword
     if (filter.subscriptionId) result.subscriptionId = filter.subscriptionId
     if (filter.protocol) result.protocol = filter.protocol
+    if (filter.latencyStatuses?.length) result.latencyStatuses = filter.latencyStatuses
     return result
   })
 
+  const hasActiveFilter = computed(() => Object.keys(activeFilter.value).length > 0)
   const hasMore = computed(() => nextCursor.value !== '')
+
+  function resetFilter() {
+    filter.keyword = undefined
+    filter.protocol = undefined
+    filter.subscriptionId = undefined
+    filter.latencyStatuses = undefined
+  }
 
   const updateNodeLatency = (nodeId: number, latency?: number | null) => {
     const index = nodes.value.findIndex(n => n.id === nodeId)
     if (index !== -1) {
-      nodes.value.splice(index, 1, { ...nodes.value[index], latency: latency ?? LATENCY_TIMEOUT })
+      nodes.value[index] = { ...nodes.value[index], latency: latency ?? LATENCY_TIMEOUT }
     }
   }
 
-  async function fetchNodes(queryOverride?: NodeListQuery, silent = false) {
-    const fn = async () => {
-      const result = await nodeApi.getNodes({ ...(queryOverride ?? activeFilter.value), cursor: '', limit: NODE_PAGE_SIZE })
+  async function fetchNodes() {
+    const seq = ++requestSeq
+    loading.value = true
+    try {
+      const result = await nodeApi.getNodes({ ...activeFilter.value, cursor: '', limit: NODE_PAGE_SIZE })
+      if (seq !== requestSeq) return
       nodes.value = result.items
       nextCursor.value = result.next_cursor
+    } finally {
+      if (seq === requestSeq) loading.value = false
     }
-    if (silent) await fn()
-    else await withLoading(loading, fn)
   }
 
   async function loadMoreNodes() {
     if (!hasMore.value || loadingMore.value || loading.value) return
-    await withLoading(loadingMore, async () => {
+    const seq = ++requestSeq
+    loadingMore.value = true
+    try {
       const result = await nodeApi.getNodes({ ...activeFilter.value, cursor: nextCursor.value, limit: NODE_PAGE_SIZE })
+      if (seq !== requestSeq) return
       nodes.value = [...nodes.value, ...result.items]
       nextCursor.value = result.next_cursor
-    })
+    } finally {
+      if (seq === requestSeq) loadingMore.value = false
+    }
   }
 
   async function speedTest(
@@ -65,18 +86,37 @@ export const useNodeStore = defineStore('node', () => {
     return lastProgress
   }
 
-  async function deleteNode(id: number) {
-    await nodeApi.deleteNode(id)
-    nodes.value = nodes.value.filter(n => n.id !== id)
+  async function useNode(node: Node, onActivated?: () => void | Promise<void>) {
+    const ok = await executeAction(() => nodeApi.activateNode(node.id), {
+      refresh: () => useRuntimeStore().refreshConsoleAndNodes(),
+      successMsg: `已切换节点: ${node.name}`,
+      errorMsg: '切换节点失败'
+    })
+    if (ok) await onActivated?.()
   }
 
-  async function deleteFailedNodes(filterOverride?: NodeFilterBase) {
-    const result = await nodeApi.deleteFailedNodes(filterOverride)
-    return result.count
+  async function removeNode(node: Node) {
+    await executeAction(async () => {
+      await nodeApi.deleteNode(node.id)
+      nodes.value = nodes.value.filter(n => n.id !== node.id)
+    }, {
+      refresh: () => useRuntimeStore().refreshConsoleAndNodes(),
+      successMsg: '删除成功',
+      errorMsg: '删除节点失败'
+    })
   }
 
-  async function activateNode(id: number) {
-    await nodeApi.activateNode(id)
+  async function removeFailedNodes() {
+    let count = 0
+    await executeAction(
+      async () => { count = (await nodeApi.deleteFailedNodes(activeFilter.value)).count },
+      {
+        refresh: () => useRuntimeStore().refreshConsoleAndNodes(),
+        loading: deletingFailed,
+        successMsg: () => `已删除 ${count} 个超时节点`,
+        errorMsg: '删除超时节点失败'
+      }
+    )
   }
 
   async function cancelSpeedTest() {
@@ -85,12 +125,17 @@ export const useNodeStore = defineStore('node', () => {
 
   function applyConsoleSnapshot(snapshot: ConsoleSnapshot) {
     protocols.value = snapshot.protocols
+    summary.all = snapshot.node_summary.all
+    summary.available = snapshot.node_summary.available
+    summary.pending = snapshot.node_summary.pending
+    summary.timeout = snapshot.node_summary.timeout
   }
 
   return {
-    nodes, protocols, loading, loadingMore, hasMore, filter, activeFilter,
-    fetchNodes, loadMoreNodes, speedTest, cancelSpeedTest,
-    deleteNode, deleteFailedNodes, activateNode,
+    nodes, protocols, summary, loading, loadingMore, deletingFailed, hasMore,
+    filter, activeFilter, hasActiveFilter,
+    fetchNodes, loadMoreNodes, resetFilter, speedTest, cancelSpeedTest,
+    useNode, removeNode, removeFailedNodes,
     applyConsoleSnapshot
   }
 })

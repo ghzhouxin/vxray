@@ -1,57 +1,81 @@
 <template>
   <AppDialog :model-value="modelValue" title="系统设置" @update:model-value="emit('update:modelValue', $event)">
     <div v-loading="settingsStore.loading" class="settings-panel">
-      <label>测速地址<el-input v-model="settingsStore.settings.speedtest.target_url" /></label>
-      <label>超时时间<el-input-number v-model="settingsStore.settings.speedtest.timeout" :min="SPEEDTEST_TIMEOUT_MIN" :max="SPEEDTEST_TIMEOUT_MAX" :step="SPEEDTEST_TIMEOUT_STEP" /></label>
-      <label>并发数量<el-input-number v-model="settingsStore.settings.speedtest.concurrency" :min="1" :max="SPEEDTEST_CONCURRENCY_MAX" :step="SPEEDTEST_CONCURRENCY_STEP" /></label>
+      <label>测速地址<el-input v-model="draft.target_url" /></label>
+      <label>超时时间<el-input-number v-model="draft.timeout" :min="SPEEDTEST_TIMEOUT_MIN" :max="SPEEDTEST_TIMEOUT_MAX" :step="SPEEDTEST_TIMEOUT_STEP" /></label>
+      <label>并发数量<el-input-number v-model="draft.concurrency" :min="1" :max="SPEEDTEST_CONCURRENCY_MAX" :step="SPEEDTEST_CONCURRENCY_STEP" /></label>
 
-      <label>Geo 来源<BaseSelect :model-value="settingsStore.settings.geo.selected_source" :options="geoSourceOptions" placeholder="Geo 来源" @update:model-value="v => settingsStore.settings.geo.selected_source = v" /></label>
+      <label>Geo 来源<BaseSelect :model-value="draft.selected_source" :options="geoSourceOptions" placeholder="Geo 来源" @update:model-value="v => draft.selected_source = v" /></label>
       <GeoFileManager />
     </div>
     <template #footer>
       <div class="settings-footer">
         <IconButton block label="重置" :size="ICON_BUTTON_SIZE_SM" tone="muted" :working="settingsStore.settingsSaving" :disabled="settingsStore.settingsSaving" @click="handleResetDefault"><RefreshLeft /></IconButton>
         <IconButton block label="取消" :size="ICON_BUTTON_SIZE_SM" tone="muted" @click="emit('update:modelValue', false)"><Close /></IconButton>
-        <IconButton block label="保存" :size="ICON_BUTTON_SIZE_SM" tone="primary" :working="settingsStore.settingsSaving" :disabled="settingsStore.settingsSaving" @click="emit('save')"><Check /></IconButton>
+        <IconButton block label="保存" :size="ICON_BUTTON_SIZE_SM" tone="primary" :working="settingsStore.settingsSaving" :disabled="settingsStore.settingsSaving" @click="handleSave"><Check /></IconButton>
       </div>
     </template>
   </AppDialog>
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, reactive, watch } from 'vue'
 import { Check, Close, RefreshLeft } from '@element-plus/icons-vue'
 import GeoFileManager from './GeoFileManager.vue'
-import { useSettingsStore } from '@/stores'
+import { useRuntimeStore, useSettingsStore } from '@/stores'
 import {
   SPEEDTEST_TIMEOUT_MIN, SPEEDTEST_TIMEOUT_MAX, SPEEDTEST_TIMEOUT_STEP,
   SPEEDTEST_CONCURRENCY_MAX, SPEEDTEST_CONCURRENCY_STEP, ICON_BUTTON_SIZE_SM
 } from '@/constants'
-import { handleError, msg } from '@/utils/message'
+import { executeAction } from '@/utils/async'
 import AppDialog from '@/components/AppDialog.vue'
 import IconButton from '@/components/IconButton.vue'
 import BaseSelect from '@/components/BaseSelect.vue'
 
-defineProps<{
-  modelValue: boolean
-}>()
-
-const emit = defineEmits<{
-  'update:modelValue': [value: boolean]
-  save: []
-}>()
+const props = defineProps<{ modelValue: boolean }>()
+const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
 
 const settingsStore = useSettingsStore()
-const geoSourceNames = computed(() => Object.keys(settingsStore.systemMeta.assets.geo_sources || {}))
-const geoSourceOptions = computed(() => geoSourceNames.value.map(name => ({ label: name, value: name })))
+const runtimeStore = useRuntimeStore()
+
+const draft = reactive({ target_url: '', timeout: 0, concurrency: 0, selected_source: '' })
+
+function syncDraftFromStore() {
+  draft.target_url = settingsStore.settings.speedtest.target_url
+  draft.timeout = settingsStore.settings.speedtest.timeout
+  draft.concurrency = settingsStore.settings.speedtest.concurrency
+  draft.selected_source = settingsStore.settings.geo.selected_source
+}
+
+watch(() => props.modelValue, open => {
+  if (open) syncDraftFromStore()
+}, { immediate: true })
+
+const geoSourceOptions = computed(() =>
+  Object.keys(settingsStore.systemMeta.assets.geo_sources || {}).map(name => ({ label: name, value: name }))
+)
+
+async function handleSave() {
+  settingsStore.settings.speedtest.target_url = draft.target_url
+  settingsStore.settings.speedtest.timeout = draft.timeout
+  settingsStore.settings.speedtest.concurrency = draft.concurrency
+  settingsStore.settings.geo.selected_source = draft.selected_source
+  const ok = await executeAction(() => settingsStore.saveUserSettings(), {
+    refresh: () => runtimeStore.refreshConsole(),
+    successMsg: '设置已保存',
+    errorMsg: '保存失败'
+  })
+  if (ok) emit('update:modelValue', false)
+}
 
 async function handleResetDefault() {
-  try {
+  await executeAction(async () => {
     await settingsStore.resetAndSaveUserSettings()
-    msg.success('已重置为默认值并保存')
-  } catch (e) {
-    handleError(e, '重置失败')
-  }
+    syncDraftFromStore()
+  }, {
+    successMsg: '已重置为默认值并保存',
+    errorMsg: '重置失败'
+  })
 }
 </script>
 

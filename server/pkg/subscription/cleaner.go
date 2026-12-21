@@ -1,6 +1,7 @@
 package subscription
 
 import (
+	"slices"
 	"strings"
 
 	"v2ray-server/pkg/types"
@@ -37,12 +38,9 @@ func tryBase64Decode(content string) string {
 }
 
 func containsNodeURLs(content string) bool {
-	for _, p := range types.ProtocolPrefixes {
-		if strings.Contains(content, p) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(types.ProtocolPrefixes, func(p string) bool {
+		return strings.Contains(content, p)
+	})
 }
 
 func extractURLs(content string) []string {
@@ -71,7 +69,7 @@ func extractURLsFromLine(line string) []string {
 		if start == -1 {
 			break
 		}
-		urls = append(urls, utils.CleanNodeURL(remaining[start:end]))
+		urls = append(urls, cleanNodeURL(remaining[start:end]))
 		remaining = remaining[end:]
 	}
 
@@ -111,12 +109,9 @@ func findEarliestProtocol(s string) (idx int, protocol string) {
 }
 
 func startsWithProtocol(s string) bool {
-	for _, p := range types.ProtocolPrefixes {
-		if strings.HasPrefix(s, p) {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(types.ProtocolPrefixes, func(p string) bool {
+		return strings.HasPrefix(s, p)
+	})
 }
 
 func filterValidURLs(urls []string) []string {
@@ -125,11 +120,40 @@ func filterValidURLs(urls []string) []string {
 		if strings.HasPrefix(url, types.PrefixSSR) {
 			continue // xray-core 不支持 SSR，静默跳过
 		}
-		if utils.IsValidNodeURL(url) {
+		if isValidNodeURL(url) {
 			result = append(result, url)
 		}
 	}
 	return result
+}
+
+// urlSuffixes 节点 URL 尾部可能追加的协议名残留（如 "vmess://base64==vmess"），
+// 排除 "ss"/"ssr" 等短串，避免误匹配 base64 payload 的合法结尾。
+var urlSuffixes = []string{"vmess", "vless", "trojan", "🔗"}
+
+func cleanNodeURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	raw = strings.TrimSuffix(raw, "```")
+	raw = strings.TrimSuffix(raw, "`")
+	if before, after, ok := strings.Cut(raw, "#"); ok {
+		raw = removeInvalidSuffixes(before) + "#" + after
+	} else {
+		raw = removeInvalidSuffixes(raw)
+	}
+	return strings.TrimSpace(raw)
+}
+
+func removeInvalidSuffixes(s string) string {
+	for _, suffix := range urlSuffixes {
+		s = strings.TrimSuffix(s, suffix)
+	}
+	return s
+}
+
+func isValidNodeURL(raw string) bool {
+	return slices.ContainsFunc(types.ProtocolPrefixes, func(prefix string) bool {
+		return strings.HasPrefix(raw, prefix) && len(raw) > len(prefix)
+	})
 }
 
 func removeDuplicates(urls []string) []string {

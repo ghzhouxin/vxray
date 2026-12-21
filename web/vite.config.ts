@@ -10,6 +10,8 @@ export default defineConfig({
     }
   },
   build: {
+    outDir: '../server/cmd/webdist',
+    emptyOutDir: true,
     rolldownOptions: {
       output: {
         codeSplitting: {

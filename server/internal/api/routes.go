@@ -6,96 +6,83 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+type handler struct{ services *service.Container }
+
 func SetupRoutes(r *gin.Engine, services *service.Container) {
 	r.Use(CORS())
-	r.Use(func(c *gin.Context) {
-		c.Set(ctxLogServiceKey, services.Log)
-		c.Next()
-	})
 
-	consoleHandler := NewConsoleHandler(services)
-	subHandler := NewSubscriptionHandler(services)
-	nodeHandler := NewNodeHandler(services)
-	xrayHandler := NewXrayHandler(services)
-	tunHandler := NewTunHandler(services)
-	proxyHandler := NewProxyHandler(services)
-	geoHandler := NewGeoHandler(services)
-	configHandler := NewConfigHandler(services)
-	logHandler := NewLogHandler(services)
-	clashHandler := NewClashHandler(services)
+	h := &handler{services: services}
 
 	api := r.Group("/api")
 	{
-		api.GET("/console", consoleHandler.Get)
-		api.GET("/events", xrayHandler.StreamEvents)
+		api.GET("/console", h.getConsole)
+		api.GET("/events", h.streamEvents)
 
 		subs := api.Group("/subscriptions")
 		{
-			subs.GET("", subHandler.List)
-			subs.POST("", subHandler.Create)
-			subs.PUT("/:id", subHandler.Update)
-			subs.DELETE("/:id", subHandler.Delete)
-			subs.POST("/refresh", subHandler.RefreshNodes)
+			subs.POST("", h.createSubscription)
+			subs.PUT("/:id", h.updateSubscription)
+			subs.DELETE("/:id", h.deleteSubscription)
+			subs.POST("/refresh", h.refreshSubscriptions)
 		}
 
 		nodes := api.Group("/nodes")
 		{
-			nodes.GET("", nodeHandler.List)
-			nodes.POST("/speedtest", nodeHandler.SpeedTestByFilter)
-			nodes.POST("/speedtest/cancel", nodeHandler.CancelSpeedTest)
-			nodes.POST("/:id/activate", nodeHandler.SetActive)
-			nodes.DELETE("/:id", nodeHandler.Delete)
-			nodes.POST("/delete-failed", nodeHandler.DeleteFailed)
+			nodes.GET("", h.listNodes)
+			nodes.POST("/speedtest", h.speedTestNodes)
+			nodes.POST("/speedtest/cancel", h.cancelNodeSpeedTest)
+			nodes.POST("/:id/activate", h.activateNode)
+			nodes.DELETE("/:id", h.deleteNode)
+			nodes.POST("/delete-failed", h.deleteFailedNodes)
 		}
 
 		xray := api.Group("/xray")
 		{
-			xray.GET("/runtime", xrayHandler.Runtime)
-			xray.POST("/runtime/start", xrayHandler.StartRuntime)
-			xray.POST("/runtime/stop", xrayHandler.StopRuntime)
-			xray.GET("/config", xrayHandler.GetConfig)
-			xray.GET("/config/default", xrayHandler.GetDefaultConfig)
-			xray.PUT("/config", xrayHandler.SaveConfig)
-			xray.PUT("/routing-mode", xrayHandler.SetRoutingMode)
-			xray.POST("/speedtest/websites", xrayHandler.SpeedTestWebsites)
-			xray.POST("/speedtest/websites/auto", xrayHandler.AutoWebsiteSpeedTest)
-			xray.POST("/speedtest/websites/auto/cancel", xrayHandler.CancelAutoWebsiteSpeedTest)
+			xray.POST("/runtime/start", h.startXray)
+			xray.POST("/runtime/stop", h.stopXray)
+			xray.GET("/config", h.getXrayConfig)
+			xray.GET("/config/default", h.getDefaultXrayConfig)
+			xray.PUT("/config", h.saveXrayConfig)
+			xray.PUT("/routing-mode", h.setRoutingMode)
+			xray.POST("/speedtest/websites", h.speedTestWebsites)
+			xray.POST("/speedtest/websites/auto", h.autoWebsiteSpeedTest)
+			xray.POST("/speedtest/websites/auto/cancel", h.cancelAutoWebsiteSpeedTest)
+			xray.GET("/egress", h.probeEgress)
 		}
 
 		tun := api.Group("/tun")
 		{
-			tun.GET("/status", tunHandler.Status)
-			tun.GET("/preflight", tunHandler.Preflight)
-			tun.POST("/enable", tunHandler.Enable)
-			tun.POST("/disable", tunHandler.Disable)
+			tun.GET("/preflight", h.tunPreflight)
+			tun.POST("/enable", h.enableTun)
+			tun.POST("/disable", h.disableTun)
 		}
 
 		proxy := api.Group("/proxy")
 		{
-			proxy.POST("/toggle", proxyHandler.Toggle)
+			proxy.POST("/toggle", h.toggleProxy)
 		}
 
 		geo := api.Group("/geo")
 		{
-			geo.GET("/status", geoHandler.GetStatus)
-			geo.POST("/download/all", geoHandler.DownloadAll)
+			geo.GET("/status", h.getGeoStatus)
+			geo.POST("/download/all", h.downloadAllGeo)
 		}
 
 		settings := api.Group("/settings")
 		{
-			settings.GET("", configHandler.Get)
-			settings.PUT("", configHandler.Update)
-			settings.GET("/default", configHandler.GetDefault)
+			settings.GET("", h.getSettings)
+			settings.PUT("", h.updateSettings)
+			settings.GET("/default", h.getDefaultSettings)
 		}
 
 		logs := api.Group("/logs")
 		{
-			logs.GET("", logHandler.List)
-			logs.DELETE("", logHandler.Clear)
-			logs.GET("/access", logHandler.ListAccess)
-			logs.DELETE("/access", logHandler.ClearAccess)
+			logs.GET("", h.listLogs)
+			logs.DELETE("", h.clearLogs)
+			logs.GET("/access", h.listAccessLogs)
+			logs.DELETE("/access", h.clearAccessLogs)
 		}
 
-		api.GET("/clash", clashHandler.Subscription)
+		api.GET("/clash", h.clashSubscription)
 	}
 }

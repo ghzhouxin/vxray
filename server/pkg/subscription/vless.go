@@ -1,49 +1,30 @@
 package subscription
 
 import (
-	"fmt"
-	"net/url"
+	"cmp"
 
 	"v2ray-server/pkg/types"
-	"v2ray-server/pkg/utils"
 )
 
 func parseVLESS(nodeURL string) (*types.ParsedNode, error) {
-	u, err := url.Parse(nodeURL)
+	p, err := parseStandardURL(nodeURL, "vless", "uuid")
 	if err != nil {
-		return nil, fmt.Errorf("vless url parse failed: %w", err)
+		return nil, err
 	}
-
-	uuid := ""
-	if u.User != nil {
-		uuid = u.User.Username()
-	}
-	if uuid == "" {
-		return nil, fmt.Errorf("vless: empty uuid")
-	}
-	host := u.Hostname()
-	if host == "" {
-		return nil, fmt.Errorf("vless: empty host")
-	}
-	port := normalizePort(utils.PortOf(u.Port()))
-	name := firstNonEmpty(u.Fragment, host)
-	query := u.Query()
-
-	rawConfig := types.Map{"uuid": uuid}
-	if flow := validateFlow(query.Get("flow")); flow != "" {
+	rawConfig := types.Map{"uuid": p.cred}
+	if flow := validateFlow(p.query.Get("flow")); flow != "" {
 		rawConfig["flow"] = flow
 	}
-	if pe := firstNonEmpty(query.Get("packetEncoding"), query.Get("packet-encoding")); pe != "" {
+	if pe := cmp.Or(p.query.Get("packetEncoding"), p.query.Get("packet-encoding")); pe != "" {
 		rawConfig["packetEncoding"] = pe
 	}
-
 	return newParsedNode(
-		name,
+		p.name,
 		types.ProtocolVLESS,
-		host,
-		port,
+		p.host,
+		p.port,
 		rawConfig,
-		buildTransport(query),
+		buildTransport(p.query, ""),
 	), nil
 }
 

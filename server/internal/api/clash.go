@@ -5,23 +5,22 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"v2ray-server/internal/constants"
-	"v2ray-server/internal/service"
+	"v2ray-server/pkg/clash"
+	"v2ray-server/pkg/types"
 )
 
-type ClashHandler struct{ services *service.Container }
-
-func NewClashHandler(services *service.Container) *ClashHandler {
-	return &ClashHandler{services: services}
-}
-
-func (h *ClashHandler) Subscription(c *gin.Context) {
+func (h *handler) clashSubscription(c *gin.Context) {
 	nodes, err := h.services.Node.GetTopNodes(constants.ClashTopNodesLimit)
-	if handleError(c, err) {
+	if h.handleError(c, err) {
 		return
 	}
 
-	data, err := service.GenerateClashConfig(nodes)
-	if handleError(c, err) {
+	parsed := make([]*types.ParsedNode, len(nodes))
+	for i, n := range nodes {
+		parsed[i] = n.ToParsed()
+	}
+	data, err := clash.GenerateConfig(parsed)
+	if h.handleError(c, err) {
 		return
 	}
 

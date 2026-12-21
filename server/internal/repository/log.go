@@ -47,6 +47,8 @@ func (r *LogRepository) FindByFilter(filter model.LogFilter) ([]model.Log, uint,
 	limit := filter.Limit
 	if limit <= 0 {
 		limit = constants.DefaultLogPageSize
+	} else {
+		limit = min(limit, 500)
 	}
 
 	if err := query.Order("id DESC").Limit(limit + 1).Find(&logs).Error; err != nil {

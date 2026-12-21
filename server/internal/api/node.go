@@ -2,71 +2,57 @@ package api
 
 import (
 	"github.com/gin-gonic/gin"
-	"v2ray-server/internal/dto"
 	"v2ray-server/internal/model"
 	"v2ray-server/internal/service"
 	"v2ray-server/pkg/response"
 )
 
-type NodeHandler struct{ services *service.Container }
-
-func NewNodeHandler(services *service.Container) *NodeHandler {
-	return &NodeHandler{services: services}
-}
-
-func (h *NodeHandler) List(c *gin.Context) {
+func (h *handler) listNodes(c *gin.Context) {
 	filter := buildNodeFilter(c)
 	nodes, nextCursor, err := h.services.Node.List(filter)
-	if handleError(c, err) {
+	if h.handleError(c, err) {
 		return
 	}
-	response.Success(c, dto.NodeListResponse{Items: service.ToNodeInfos(nodes), NextCursor: nextCursor})
+	response.Success(c, nodeListResponse{Items: service.ToNodeInfos(nodes), NextCursor: nextCursor})
 }
 
-func (h *NodeHandler) SetActive(c *gin.Context) {
+func (h *handler) activateNode(c *gin.Context) {
 	id, ok := parseUintParam(c, "id")
 	if !ok {
 		return
 	}
-	if handleError(c, h.services.Node.SetActive(id)) {
+	if h.handleError(c, h.services.Node.SetActive(id)) {
 		return
 	}
 	response.SuccessMessage(c, "node activated")
 }
 
-func (h *NodeHandler) Delete(c *gin.Context) {
+func (h *handler) deleteNode(c *gin.Context) {
 	id, ok := parseUintParam(c, "id")
 	if !ok {
 		return
 	}
-	if handleError(c, h.services.Node.Delete(id)) {
+	if h.handleError(c, h.services.Node.Delete(id)) {
 		return
 	}
 	response.SuccessMessage(c, "node deleted")
 }
 
-func (h *NodeHandler) DeleteFailed(c *gin.Context) {
-	var req dto.NodeActionFilterRequest
+func (h *handler) deleteFailedNodes(c *gin.Context) {
+	var req nodeActionFilterRequest
 	if !bindJSON(c, &req) {
 		return
 	}
 
-	filter := buildNodeActionFilter(req)
-	var count int64
-	var err error
-	if isEmptyNodeActionFilter(filter) {
-		count, err = h.services.Node.DeleteFailedNodes()
-	} else {
-		count, err = h.services.Node.DeleteFailedNodesByFilter(filter)
-	}
-	if handleError(c, err) {
+	count, err := h.services.Node.DeleteFailedNodesByFilter(buildNodeActionFilter(req))
+	if h.handleError(c, err) {
 		return
 	}
 	response.Success(c, gin.H{"count": count})
 }
 
-func (h *NodeHandler) SpeedTestByFilter(c *gin.Context) {
-	var req dto.NodeSpeedTestRequest
+func (h *handler) speedTestNodes(c *gin.Context) {
+	var req nodeSpeedTestRequest
 	if !bindJSON(c, &req) {
 		return
 	}
@@ -76,36 +62,22 @@ func (h *NodeHandler) SpeedTestByFilter(c *gin.Context) {
 		Filter: buildNodeActionFilter(req.Filter),
 	}
 
-	if handleError(c, h.services.Node.StartSpeedTestJob(selection)) {
+	bus, err := h.services.Node.StartSpeedTestJob(selection)
+	if h.handleError(c, err) {
 		return
 	}
-
-	h.streamSpeedTest(c)
+	streamProgressSSE(c, bus)
 }
 
-func (h *NodeHandler) CancelSpeedTest(c *gin.Context) {
-	cancelled := h.services.Node.CancelSpeedTest()
-	response.Success(c, gin.H{"cancelled": cancelled})
+func (h *handler) cancelNodeSpeedTest(c *gin.Context) {
+	response.Success(c, gin.H{"cancelled": h.services.Node.CancelSpeedTest()})
 }
 
-func (h *NodeHandler) streamSpeedTest(c *gin.Context) {
-	progressChan, unsubscribe := h.services.Node.SubscribeSpeedTestProgress()
-	defer unsubscribe()
-	streamProgressSSE(c, progressChan)
-}
-
-func buildNodeActionFilter(req dto.NodeActionFilterRequest) model.NodeFilter {
+func buildNodeActionFilter(req nodeActionFilterRequest) model.NodeFilter {
 	return model.NodeFilter{
 		SubscriptionID:  req.SubscriptionID,
 		Protocol:        req.Protocol,
 		Keyword:         req.Keyword,
 		LatencyStatuses: req.LatencyStatuses,
 	}
-}
-
-func isEmptyNodeActionFilter(filter model.NodeFilter) bool {
-	return filter.SubscriptionID == 0 &&
-		filter.Protocol == "" &&
-		filter.Keyword == "" &&
-		len(filter.LatencyStatuses) == 0
 }

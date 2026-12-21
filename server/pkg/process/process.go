@@ -2,11 +2,11 @@ package process
 
 import (
 	"bufio"
-	"context"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -77,6 +77,9 @@ func (p *Process) Start() error {
 
 	p.cmd = cmd
 	p.exited = make(chan struct{})
+	p.tailMu.Lock()
+	p.tail = nil
+	p.tailMu.Unlock()
 	drained := make(chan struct{})
 
 	go func() { defer close(drained); p.drain(pr) }()
@@ -135,7 +138,7 @@ func (p *Process) pushTail(line string) {
 func (p *Process) Tail() []string {
 	p.tailMu.Lock()
 	defer p.tailMu.Unlock()
-	return append([]string(nil), p.tail...)
+	return slices.Clone(p.tail)
 }
 
 // WaitExited 等待进程退出，返回是否在 timeout 内退出。
@@ -182,13 +185,10 @@ func (p *Process) Stop(timeout time.Duration) error {
 
 	_ = cmd.Process.Signal(syscall.SIGTERM)
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-
 	select {
 	case <-exited:
 		return nil
-	case <-ctx.Done():
+	case <-time.After(timeout):
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		// SIGKILL 后等待回收有界：进程卡死（如 D 状态）时不再永久阻塞 shutdown。
 		select {

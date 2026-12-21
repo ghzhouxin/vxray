@@ -6,39 +6,11 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"v2ray-server/internal/dto"
-	"v2ray-server/internal/service"
 	"v2ray-server/pkg/response"
 )
 
-type XrayHandler struct{ services *service.Container }
-
-func NewXrayHandler(services *service.Container) *XrayHandler {
-	return &XrayHandler{services: services}
-}
-
-func (h *XrayHandler) buildRuntimeStatus() dto.XrayStatusResponse {
-	xraySvc := h.services.Xray
-	tunState := xraySvc.TunStatus()
-	return dto.XrayStatusResponse{
-		Running:      xraySvc.Status(),
-		TunEnabled:   tunState == service.TunEnabled,
-		TunState:     tunState.String(),
-		ProxyEnabled: h.services.Proxy.IsEnabled(),
-		RoutingMode:  xraySvc.RoutingMode(),
-		XrayVersion:  xraySvc.Version(),
-		CurrentNode:  service.ToNodeInfo(xraySvc.GetActiveNode()),
-		SpeedTest:    h.services.Node.ActiveSpeedTestProgress(),
-	}
-}
-
-func (h *XrayHandler) Runtime(c *gin.Context) {
-	resp := h.buildRuntimeStatus()
-	response.Success(c, &resp)
-}
-
-// StreamEvents 经 SSE 统一推送运行时状态（1s）与实时落库日志（200ms 批），彻底替代前端轮询。
-func (h *XrayHandler) StreamEvents(c *gin.Context) {
+// streamEvents 经 SSE 统一推送运行时状态（2s）、实时落库日志（200ms 批）与流量路由记录，替代前端轮询。
+func (h *handler) streamEvents(c *gin.Context) {
 	initSSE(c)
 
 	sendEvent := func(name string, payload any) bool {
@@ -53,7 +25,7 @@ func (h *XrayHandler) StreamEvents(c *gin.Context) {
 		return true
 	}
 
-	if !sendEvent("runtime", h.buildRuntimeStatus()) {
+	if !sendEvent("runtime", buildRuntimeStatus(h.services)) {
 		return
 	}
 
@@ -70,14 +42,14 @@ func (h *XrayHandler) StreamEvents(c *gin.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if !sendEvent("runtime", h.buildRuntimeStatus()) {
+			if !sendEvent("runtime", buildRuntimeStatus(h.services)) {
 				return
 			}
 		case entries, ok := <-logCh:
 			if !ok {
 				return
 			}
-			if !sendEvent("logs", toLogDTOs(entries)) {
+			if !sendEvent("logs", entries) {
 				return
 			}
 		case entry, ok := <-accessCh:
@@ -91,53 +63,53 @@ func (h *XrayHandler) StreamEvents(c *gin.Context) {
 	}
 }
 
-func (h *XrayHandler) SetRoutingMode(c *gin.Context) {
-	var req dto.SetRoutingModeRequest
+func (h *handler) setRoutingMode(c *gin.Context) {
+	var req setRoutingModeRequest
 	if !bindJSON(c, &req) {
 		return
 	}
-	if handleError(c, h.services.Xray.SetRoutingMode(req.Mode)) {
+	if h.handleError(c, h.services.Xray.SetRoutingMode(req.Mode)) {
 		return
 	}
 	response.Success(c, gin.H{"routing_mode": h.services.Xray.RoutingMode()})
 }
 
-func (h *XrayHandler) StartRuntime(c *gin.Context) {
-	if handleError(c, h.services.Xray.Start()) {
+func (h *handler) startXray(c *gin.Context) {
+	if h.handleError(c, h.services.Xray.Start()) {
 		return
 	}
 	response.SuccessMessage(c, "xray started")
 }
 
-func (h *XrayHandler) StopRuntime(c *gin.Context) {
-	if handleError(c, h.services.Xray.Stop()) {
+func (h *handler) stopXray(c *gin.Context) {
+	if h.handleError(c, h.services.Xray.Stop()) {
 		return
 	}
 	response.SuccessMessage(c, "xray stopped")
 }
 
-func (h *XrayHandler) GetConfig(c *gin.Context) {
+func (h *handler) getXrayConfig(c *gin.Context) {
 	content, err := h.services.Xray.GetConfig()
-	if handleError(c, err) {
+	if h.handleError(c, err) {
 		return
 	}
 	response.Success(c, gin.H{"content": content})
 }
 
-func (h *XrayHandler) GetDefaultConfig(c *gin.Context) {
+func (h *handler) getDefaultXrayConfig(c *gin.Context) {
 	content, err := h.services.Xray.GetDefaultConfig()
-	if handleError(c, err) {
+	if h.handleError(c, err) {
 		return
 	}
 	response.Success(c, gin.H{"content": content})
 }
 
-func (h *XrayHandler) SaveConfig(c *gin.Context) {
-	var req dto.SaveConfigRequest
+func (h *handler) saveXrayConfig(c *gin.Context) {
+	var req saveConfigRequest
 	if !bindJSON(c, &req) {
 		return
 	}
-	if handleError(c, h.services.Xray.SaveConfig(req.Content)) {
+	if h.handleError(c, h.services.Xray.SaveConfig(req.Content)) {
 		return
 	}
 	if !h.services.Xray.Status() {
@@ -151,23 +123,47 @@ func (h *XrayHandler) SaveConfig(c *gin.Context) {
 	response.Success(c, gin.H{"restarted": true})
 }
 
-func (h *XrayHandler) SpeedTestWebsites(c *gin.Context) {
-	if handleError(c, h.services.Xray.SpeedTestWebsites()) {
+func (h *handler) speedTestWebsites(c *gin.Context) {
+	if h.handleError(c, h.services.Node.SpeedTestWebsites()) {
 		return
 	}
 	response.Success(c, nil)
 }
 
-func (h *XrayHandler) AutoWebsiteSpeedTest(c *gin.Context) {
-	bus, err := h.services.Xray.StartAutoWebsiteSpeedTest()
-	if handleError(c, err) {
+func (h *handler) autoWebsiteSpeedTest(c *gin.Context) {
+	bus, err := h.services.Node.StartAutoWebsiteSpeedTest()
+	if h.handleError(c, err) {
 		return
 	}
-	ch, unsub := bus.Subscribe()
-	defer unsub()
-	streamProgressSSE(c, ch)
+	streamProgressSSE(c, bus)
 }
 
-func (h *XrayHandler) CancelAutoWebsiteSpeedTest(c *gin.Context) {
-	response.Success(c, gin.H{"cancelled": h.services.Xray.CancelAutoWebsiteSpeedTest()})
+func (h *handler) cancelAutoWebsiteSpeedTest(c *gin.Context) {
+	response.Success(c, gin.H{"cancelled": h.services.Node.CancelAutoWebsiteSpeedTest()})
+}
+
+func (h *handler) probeEgress(c *gin.Context) {
+	info, err := h.services.Node.ProbeEgress(c.Request.Context())
+	if h.handleError(c, err) {
+		return
+	}
+	response.Success(c, info)
+}
+
+func (h *handler) enableTun(c *gin.Context) {
+	if h.handleError(c, h.services.Xray.EnableTun()) {
+		return
+	}
+	response.SuccessMessage(c, "tun enabled")
+}
+
+func (h *handler) disableTun(c *gin.Context) {
+	if h.handleError(c, h.services.Xray.DisableTun()) {
+		return
+	}
+	response.SuccessMessage(c, "tun disabled")
+}
+
+func (h *handler) tunPreflight(c *gin.Context) {
+	response.Success(c, h.services.Xray.TunPreflight())
 }

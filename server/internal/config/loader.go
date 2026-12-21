@@ -1,6 +1,8 @@
 package config
 
 import (
+	"maps"
+	"slices"
 	"sync"
 )
 
@@ -49,17 +51,13 @@ func (s *State) loadSettings() error {
 	s.settings = DefaultUserSettings()
 	speedTestLoaded := s.loadSettingKeySilent("speedtest", &s.settings.SpeedTest)
 	geoLoaded := s.loadSettingKeySilent("geo", &s.settings.Geo)
-	var activeNodeID uint
-	s.loadSettingKeySilent("active_node_id", &activeNodeID)
-	s.activeNodeID = activeNodeID
-	var routingMode string
-	s.loadSettingKeySilent("routing_mode", &routingMode)
-	if !IsValidRoutingMode(routingMode) {
-		routingMode = RoutingModeRule
+	s.loadSettingKeySilent("active_node_id", &s.activeNodeID)
+	s.loadSettingKeySilent("routing_mode", &s.routingMode)
+	if !IsValidRoutingMode(s.routingMode) {
+		s.routingMode = RoutingModeRule
 	}
-	s.routingMode = routingMode
 	if !speedTestLoaded || !geoLoaded {
-		return s.SaveUserSettings()
+		return s.saveUserSettingsLocked()
 	}
 	return nil
 }
@@ -79,19 +77,12 @@ func (s *State) UserSettings() UserSettings {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	copied := s.settings
-	if s.settings.SpeedTest.WebsiteTargets != nil {
-		copied.SpeedTest.WebsiteTargets = append([]SpeedTestTarget(nil), s.settings.SpeedTest.WebsiteTargets...)
-	}
+	copied.SpeedTest.WebsiteTargets = slices.Clone(s.settings.SpeedTest.WebsiteTargets)
 	return copied
 }
 
 func cloneSystemMeta(system SystemMeta) SystemMeta {
 	cloned := system
-	if system.Assets.GeoSources != nil {
-		cloned.Assets.GeoSources = make(map[string]GeoSource, len(system.Assets.GeoSources))
-		for name, source := range system.Assets.GeoSources {
-			cloned.Assets.GeoSources[name] = source
-		}
-	}
+	cloned.Assets.GeoSources = maps.Clone(system.Assets.GeoSources)
 	return cloned
 }

@@ -1,6 +1,7 @@
 package subscription
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/url"
 	"strconv"
@@ -9,11 +10,134 @@ import (
 	"v2ray-server/pkg/types"
 )
 
-func buildWebSocket(path, host string) *types.WebSocketConfig {
-	if path == "" {
-		path = "/" // WS/HTTPUpgrade 必须有 path，默认 "/"
+// buildTransport 从 URL query 构造 Transport（VLESS/VMess AEAD/Trojan/SS 共用）。
+// defaultSecurity 仅在 query 未指定 security 时生效；显式 security=none 保持明文。
+func buildTransport(query url.Values, defaultSecurity string) types.Transport {
+	transport := types.Transport{Network: normalizeNetwork(query.Get("type"))}
+
+	switch cmp.Or(query.Get("security"), defaultSecurity) {
+	case types.SecurityTLS:
+		transport.Security = types.SecurityTLS
+		transport.TLS = buildTLS(query)
+	case types.SecurityReality:
+		transport.Security = types.SecurityReality
+		transport.Reality = buildReality(query)
 	}
-	return &types.WebSocketConfig{Path: path, Host: host}
+
+	applyNetworkSettings(&transport, query)
+	return transport
+}
+
+func applyNetworkSettings(transport *types.Transport, query url.Values) {
+	switch transport.Network {
+	case types.NetworkWS:
+		path := mergeEarlyData(cmp.Or(query.Get("path"), query.Get("wspath")), query.Get("ed"))
+		transport.WebSocket = buildWebSocket(path, query.Get("host"))
+	case types.NetworkGRPC:
+		authority := cmp.Or(query.Get("authority"), query.Get("host"))
+		multiMode := query.Get("mode") == "multi"
+		transport.GRPC = buildGRPC(query.Get("serviceName"), authority, multiMode)
+	case types.NetworkXHTTP:
+		transport.XHTTP = buildXHTTP(query.Get("path"), query.Get("host"), query.Get("mode"), query.Get("extra"), query.Get("x_padding_bytes"), query.Get("xPaddingKey"))
+	case types.NetworkHTTPUpgrade:
+		path := mergeEarlyData(query.Get("path"), query.Get("ed"))
+		transport.WebSocket = buildWebSocket(path, query.Get("host"))
+	case types.NetworkTCP:
+		transport.TCP = buildTCP(query.Get("headerType"), query.Get("path"), query.Get("host"))
+	}
+}
+
+func buildTLS(query url.Values) *types.TLSConfig {
+	sni := resolveSNI(query)
+	fp := cmp.Or(query.Get("fingerprint"), query.Get("fp"))
+	alpnList := normalizeALPN(query.Get("alpn"))
+	ech := query.Get("ech")
+	vcn := query.Get("vcn")
+	pcs := query.Get("pcs")
+	if sni == "" && fp == "" && len(alpnList) == 0 && ech == "" && vcn == "" && pcs == "" {
+		return nil
+	}
+	return &types.TLSConfig{
+		ServerName:           sni,
+		Fingerprint:          fp,
+		ALPN:                 alpnList,
+		ECHConfigList:        ech,
+		VerifyPeerCertByName: vcn,
+		PinnedPeerCertSha256: pcs,
+	}
+}
+
+func buildReality(query url.Values) *types.RealityConfig {
+	cfg := &types.RealityConfig{}
+	hasAny := false
+	if sni := resolveSNI(query); sni != "" {
+		cfg.ServerName = sni
+		hasAny = true
+	}
+	if v := cmp.Or(query.Get("publicKey"), query.Get("pbk")); v != "" {
+		cfg.PublicKey = v
+		hasAny = true
+	}
+	if v := cmp.Or(query.Get("shortId"), query.Get("sid")); v != "" {
+		cfg.ShortID = v
+		hasAny = true
+	}
+	if v := query.Get("spx"); v != "" {
+		cfg.SpiderX = v
+		hasAny = true
+	}
+	if v := query.Get("pqv"); v != "" {
+		cfg.Mldsa65Verify = v
+		hasAny = true
+	}
+	if v := cmp.Or(query.Get("fingerprint"), query.Get("fp")); v != "" {
+		cfg.Fingerprint = v
+		hasAny = true
+	} else {
+		cfg.Fingerprint = DefaultRealityFingerprint
+	}
+	if !hasAny {
+		return nil
+	}
+	return cfg
+}
+
+// resolveSNI: sni → peer → host
+func resolveSNI(query url.Values) string {
+	return cmp.Or(query.Get("sni"), query.Get("peer"), query.Get("host"))
+}
+
+// normalizeALPN 处理 query（string）或 VMess JSON（string/[]any）的 alpn
+func normalizeALPN(v any) []string {
+	var raw []string
+	switch a := v.(type) {
+	case string:
+		if a == "" {
+			return nil
+		}
+		for _, p := range strings.Split(a, ",") {
+			raw = append(raw, strings.TrimSpace(p))
+		}
+	case []any:
+		for _, item := range a {
+			if s, ok := item.(string); ok {
+				raw = append(raw, s)
+			}
+		}
+	default:
+		return nil
+	}
+	result := make([]string, 0, len(raw))
+	for _, s := range raw {
+		if s != "" {
+			result = append(result, s)
+		}
+	}
+	return result
+}
+
+func buildWebSocket(path, host string) *types.WebSocketConfig {
+	return &types.WebSocketConfig{Path: cmp.Or(path, "/"), Host: host}
 }
 
 func buildGRPC(serviceName, authority string, multiMode bool) *types.GRPCConfig {
@@ -24,16 +148,7 @@ func buildGRPC(serviceName, authority string, multiMode bool) *types.GRPCConfig 
 }
 
 func buildXHTTP(path, host, mode, extra, xPaddingBytes, xPaddingKey string) *types.XHTTPConfig {
-	if path == "" {
-		path = "/" // XHTTP 必须有 path，默认 "/"
-	}
-	cfg := &types.XHTTPConfig{Path: path}
-	if host != "" {
-		cfg.Host = host
-	}
-	if mode != "" {
-		cfg.Mode = mode
-	}
+	cfg := &types.XHTTPConfig{Path: cmp.Or(path, "/"), Host: host, Mode: mode, XPaddingKey: xPaddingKey}
 	if extra != "" {
 		var extraMap types.Map
 		if json.Unmarshal([]byte(extra), &extraMap) == nil {
@@ -42,9 +157,6 @@ func buildXHTTP(path, host, mode, extra, xPaddingBytes, xPaddingKey string) *typ
 	}
 	if pb := parseXPaddingBytes(xPaddingBytes); pb != nil {
 		cfg.XPaddingBytes = pb
-	}
-	if xPaddingKey != "" {
-		cfg.XPaddingKey = xPaddingKey
 	}
 	return cfg
 }
@@ -56,11 +168,7 @@ func buildTCP(headerType, path, host string) *types.TCPConfig {
 	return &types.TCPConfig{HeaderType: headerType, Path: path, Host: host}
 }
 
-// mergeEarlyData 把顶层 query 的 ed 参数合并到 path 的 query 中。
-// xray-core WebSocketConfig.Build() 从 path 解析 ed（early data），
-// 顶层 query 的 ed 会被忽略，导致 early data 失效。
-// 若 path 已含 ed 则不覆盖；path 为空时默认 "/" 再合并。
-// 参考 xray-core infra/conf/transport_method.go WebSocketConfig.Build()。
+// mergeEarlyData 把顶层 query 的 ed 参数合并到 path 的 query 中（xray-core 从 path 解析 ed）。
 func mergeEarlyData(path, ed string) string {
 	if ed == "" {
 		return path
@@ -84,20 +192,18 @@ func mergeEarlyData(path, ed string) string {
 }
 
 // parseXPaddingBytes 解析 x_padding_bytes URL 参数为 xray-core Int32Range。
-// 格式 "N-M" → {min:N, max:M}，"N" → {min:N, max:N}，"0"/空/非法 → nil。
-// xray-core SplitHTTPConfig.xPaddingBytes <=0 会报错，故 0 跳过。
 func parseXPaddingBytes(s string) types.Map {
 	if s == "" {
 		return nil
 	}
-	parts := strings.SplitN(s, "-", 2)
-	minVal, err := strconv.Atoi(parts[0])
+	minStr, maxStr, hasRange := strings.Cut(s, "-")
+	minVal, err := strconv.Atoi(minStr)
 	if err != nil || minVal <= 0 {
 		return nil
 	}
 	maxVal := minVal
-	if len(parts) == 2 {
-		maxVal, err = strconv.Atoi(parts[1])
+	if hasRange {
+		maxVal, err = strconv.Atoi(maxStr)
 		if err != nil || maxVal <= 0 {
 			return nil
 		}

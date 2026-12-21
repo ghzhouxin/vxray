@@ -36,8 +36,8 @@ func NotFound(c *gin.Context, message string) {
 	errorResponse(c, http.StatusNotFound, message)
 }
 
-func Conflict(c *gin.Context, message string, data any) {
-	c.JSON(http.StatusConflict, APIResponse{Code: http.StatusConflict, Message: message, Data: data})
+func Conflict(c *gin.Context, message string) {
+	errorResponse(c, http.StatusConflict, message)
 }
 
 func InternalError(c *gin.Context, message string) {

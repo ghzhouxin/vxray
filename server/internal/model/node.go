@@ -26,6 +26,18 @@ func (n *Node) IdentityKey() string {
 	return types.IdentityKey(n.Address, n.Port, n.Protocol)
 }
 
+func (n *Node) ToParsed() *types.ParsedNode {
+	return &types.ParsedNode{
+		Name:      n.Name,
+		Protocol:  n.Protocol,
+		Address:   n.Address,
+		Port:      n.Port,
+		RawURL:    n.RawURL,
+		RawConfig: n.RawConfig,
+		Transport: n.Transport,
+	}
+}
+
 type NodeFilter struct {
 	SubscriptionID  uint
 	Protocol        string

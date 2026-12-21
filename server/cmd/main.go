@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 
 	"v2ray-server/internal/api"
@@ -18,7 +17,6 @@ import (
 	"v2ray-server/internal/database"
 	"v2ray-server/internal/repository"
 	"v2ray-server/internal/service"
-	"v2ray-server/pkg/response"
 	"v2ray-server/pkg/utils"
 
 	"github.com/gin-gonic/gin"
@@ -26,6 +24,13 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 {
+		if err := runCLI(os.Args[1:]); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(); err != nil {
 		log.Fatalf("Server failed: %v", err)
 	}
@@ -89,7 +94,7 @@ func startServer(system config.SystemMeta, db *gorm.DB, services *service.Contai
 	r := gin.New()
 	r.Use(gin.Recovery())
 	api.SetupRoutes(r, services)
-	registerStaticWebRoutes(r, system.Web.Root)
+	registerStaticWebRoutes(r)
 
 	addr := fmt.Sprintf("%s:%d", system.Server.Host, system.Server.Port)
 	srv := &http.Server{Addr: addr, Handler: r}
@@ -139,48 +144,4 @@ func cleanupRuntimeResources(db *gorm.DB, services *service.Container) {
 	if err := database.Close(db); err != nil {
 		log.Printf("Database cleanup error: %v", err)
 	}
-}
-
-func registerStaticWebRoutes(r *gin.Engine, webRoot string) {
-	if webRoot == "" {
-		log.Println("Web root not configured; serving API only")
-		return
-	}
-
-	indexPath := filepath.Join(webRoot, "index.html")
-
-	indexBytes, err := os.ReadFile(indexPath)
-	if err != nil {
-		log.Printf("Failed to load index.html from %s: %v", indexPath, err)
-		return
-	}
-
-	log.Printf("Serving web assets from %s", webRoot)
-
-	r.Static("/assets", filepath.Join(webRoot, "assets"))
-
-	for _, file := range []string{
-		"favicon.svg",
-		"favicon.ico",
-	} {
-		path := filepath.Join(webRoot, file)
-		if _, err := os.Stat(path); err == nil {
-			r.StaticFile("/"+file, path)
-		}
-	}
-
-	r.NoRoute(func(c *gin.Context) {
-		if strings.HasPrefix(c.Request.URL.Path, "/api/") {
-			response.NotFound(c, "API route not found")
-			return
-		}
-
-		if c.Request.Method != http.MethodGet &&
-			c.Request.Method != http.MethodHead {
-			c.Status(http.StatusNotFound)
-			return
-		}
-
-		c.Data(http.StatusOK, "text/html; charset=utf-8", indexBytes)
-	})
 }

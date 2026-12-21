@@ -1,12 +1,14 @@
+import { defineStore } from 'pinia'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useDebounceFn } from '@vueuse/core'
 import { logsApi } from '@/api'
-import { LOG_DEFAULT_PAGE_SIZE, DEBOUNCE_MS } from '@/constants'
+import { DEBOUNCE_MS, LOG_DEFAULT_PAGE_SIZE } from '@/constants'
 import { handleError, msg } from '@/utils/message'
 import type { AccessLog, Log, LogViewMode, TrafficRouteFilter } from '@/types'
 
 const REFRESH_LOGS_ERROR = '刷新日志失败'
 const MAX_ACCESS_ITEMS = 300
+const MAX_LOG_ITEMS = 500
 
 const VIEW_TAGS: Partial<Record<LogViewMode, readonly string[]>> = {
   event: ['app', 'subs', 'speed', 'geo'],
@@ -20,14 +22,15 @@ const VIEW_QUERY: Record<Exclude<LogViewMode, 'traffic'>, { level?: string; tags
   core: { tags: VIEW_TAGS.core!.join(',') }
 }
 
-export function useConsoleLogs(getSafeEls?: () => HTMLElement[]) {
+export const useLogStore = defineStore('log', () => {
   const collapsed = ref(true)
+  const height = ref(260)
   const view = ref<LogViewMode>('all')
   const routeFilter = ref<TrafficRouteFilter>('all')
   const keyword = ref('')
   const logs = ref<Log[]>([])
   const bufferedLogs = ref<Log[]>([])
-  const accessLogs = ref<AccessLog[]>([])
+  const rawAccessLogs = ref<AccessLog[]>([])
   const bufferedAccess = ref<AccessLog[]>([])
   const loading = ref(false)
   const nextBeforeId = ref(0)
@@ -37,6 +40,7 @@ export function useConsoleLogs(getSafeEls?: () => HTMLElement[]) {
   const hasUnreadError = ref(false)
 
   let suppressWatch = false
+  let requestSeq = 0
 
   const isTrafficView = computed(() => view.value === 'traffic')
 
@@ -64,10 +68,10 @@ export function useConsoleLogs(getSafeEls?: () => HTMLElement[]) {
     )
   }
 
-  const filteredAccessLogs = computed(() => {
+  const accessLogs = computed(() => {
     const kw = keyword.value.trim().toLowerCase()
-    if (!kw && routeFilter.value === 'all') return accessLogs.value
-    return accessLogs.value.filter(item => matchesAccessFilter(item, kw))
+    if (!kw && routeFilter.value === 'all') return rawAccessLogs.value
+    return rawAccessLogs.value.filter(item => matchesAccessFilter(item, kw))
   })
 
   const bufferedCount = computed(() =>
@@ -84,11 +88,15 @@ export function useConsoleLogs(getSafeEls?: () => HTMLElement[]) {
     }
   }
 
-  function resetAndLoad() {
+  function clearViewBuffers() {
     bufferedLogs.value = []
     bufferedAccess.value = []
     expandedId.value = null
     inspectHistory.value = false
+  }
+
+  function resetAndLoad() {
+    clearViewBuffers()
     if (collapsed.value) return
     if (isTrafficView.value) {
       loadAccessLogs().catch(e => handleError(e, REFRESH_LOGS_ERROR))
@@ -108,47 +116,42 @@ export function useConsoleLogs(getSafeEls?: () => HTMLElement[]) {
   watch(keyword, () => {
     if (!suppressWatch) debouncedKeywordLoad()
   })
-
   watch(collapsed, value => {
     if (suppressWatch) return
-    inspectHistory.value = false
-    if (value) return
-    hasUnreadError.value = false
-    bufferedLogs.value = []
-    bufferedAccess.value = []
-    if (isTrafficView.value) {
-      loadAccessLogs().catch(e => handleError(e, REFRESH_LOGS_ERROR))
-    } else {
-      loadLogs(true).catch(e => handleError(e, REFRESH_LOGS_ERROR))
+    if (value) {
+      inspectHistory.value = false
+      return
     }
+    resetAndLoad()
   })
 
   async function loadLogs(reset = true) {
-    if (loading.value) return
+    const seq = ++requestSeq
     loading.value = true
     try {
       const result = await logsApi.getLogs(queryParams(reset ? undefined : nextBeforeId.value))
+      if (seq !== requestSeq) return
       logs.value = reset ? result.items : [...logs.value, ...result.items]
       nextBeforeId.value = result.next_before_id
       hasMore.value = result.has_more
     } finally {
-      loading.value = false
+      if (seq === requestSeq) loading.value = false
     }
   }
 
   async function loadAccessLogs() {
-    if (loading.value) return
+    const seq = ++requestSeq
     loading.value = true
     try {
       const result = await logsApi.getAccessLogs()
-      accessLogs.value = result.items || []
+      if (seq !== requestSeq) return
+      rawAccessLogs.value = result.items || []
       hasMore.value = false
     } finally {
-      loading.value = false
+      if (seq === requestSeq) loading.value = false
     }
   }
 
-  // pushLogs 接收 /api/events SSE 实时推送的新落库批次（按时间升序，展示需倒序顶置）。
   function pushLogs(batch: Log[]) {
     if (!batch.length) return
     if (collapsed.value || isTrafficView.value) {
@@ -160,33 +163,32 @@ export function useConsoleLogs(getSafeEls?: () => HTMLElement[]) {
     if (!incoming.length) return
 
     if (inspectHistory.value) {
-      bufferedLogs.value = [...incoming, ...bufferedLogs.value]
+      bufferedLogs.value = [...incoming, ...bufferedLogs.value].slice(0, MAX_LOG_ITEMS)
       return
     }
-    logs.value = [...incoming, ...logs.value]
+    logs.value = [...incoming, ...logs.value].slice(0, MAX_LOG_ITEMS)
   }
 
-  // pushAccessLog 接收 /api/events SSE 实时推送的流量路由记录（纯内存，不落库）。
   function pushAccessLog(entry: AccessLog) {
     if (collapsed.value || !isTrafficView.value) return
-    if (accessLogs.value.some(l => l.id === entry.id) || bufferedAccess.value.some(l => l.id === entry.id)) {
+    if (rawAccessLogs.value.some(l => l.id === entry.id) || bufferedAccess.value.some(l => l.id === entry.id)) {
       return
     }
     if (inspectHistory.value) {
       bufferedAccess.value = [entry, ...bufferedAccess.value].slice(0, MAX_ACCESS_ITEMS)
       return
     }
-    accessLogs.value = [entry, ...accessLogs.value].slice(0, MAX_ACCESS_ITEMS)
+    rawAccessLogs.value = [entry, ...rawAccessLogs.value].slice(0, MAX_ACCESS_ITEMS)
   }
 
   function flushBufferedLogs() {
     if (isTrafficView.value) {
       if (bufferedAccess.value.length) {
-        accessLogs.value = [...bufferedAccess.value, ...accessLogs.value].slice(0, MAX_ACCESS_ITEMS)
+        rawAccessLogs.value = [...bufferedAccess.value, ...rawAccessLogs.value].slice(0, MAX_ACCESS_ITEMS)
         bufferedAccess.value = []
       }
     } else if (bufferedLogs.value.length) {
-      logs.value = [...bufferedLogs.value, ...logs.value]
+      logs.value = [...bufferedLogs.value, ...logs.value].slice(0, MAX_LOG_ITEMS)
       bufferedLogs.value = []
     }
     inspectHistory.value = false
@@ -200,7 +202,7 @@ export function useConsoleLogs(getSafeEls?: () => HTMLElement[]) {
     try {
       if (isTrafficView.value) {
         await logsApi.clearAccessLogs()
-        accessLogs.value = []
+        rawAccessLogs.value = []
         bufferedAccess.value = []
         msg.success('流量路由记录已清空')
         return
@@ -222,10 +224,7 @@ export function useConsoleLogs(getSafeEls?: () => HTMLElement[]) {
     suppressWatch = true
     view.value = 'error'
     keyword.value = ''
-    bufferedLogs.value = []
-    bufferedAccess.value = []
-    expandedId.value = null
-    inspectHistory.value = false
+    clearViewBuffers()
     collapsed.value = false
     hasUnreadError.value = false
     await nextTick()
@@ -235,31 +234,10 @@ export function useConsoleLogs(getSafeEls?: () => HTMLElement[]) {
     if (firstWithDetail) expandedId.value = firstWithDetail.id
   }
 
-  function handleConsoleClick(event: MouseEvent) {
-    if (collapsed.value) return
-    const target = event.target as HTMLElement | null
-    if (target && !getSafeEls?.().some(el => el.contains(target))) collapsed.value = true
-  }
-
   return {
-    collapsed,
-    view,
-    routeFilter,
-    keyword,
-    logs,
-    accessLogs: filteredAccessLogs,
-    bufferedCount,
-    loading,
-    hasMore,
-    inspectHistory,
-    expandedId,
-    hasUnreadError,
-    pushLogs,
-    pushAccessLog,
-    loadMore,
-    flushBufferedLogs,
-    clearLogs,
-    openToLatestError,
-    handleConsoleClick
+    collapsed, height, view, routeFilter, keyword,
+    logs, accessLogs, bufferedCount, loading, hasMore,
+    inspectHistory, expandedId, hasUnreadError,
+    pushLogs, pushAccessLog, loadMore, flushBufferedLogs, clearLogs, openToLatestError
   }
-}
+})

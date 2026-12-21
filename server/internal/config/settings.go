@@ -76,30 +76,21 @@ func (s *State) TargetURL() string      { return s.UserSettings().TargetURL() }
 func (s *State) Timeout() time.Duration { return s.UserSettings().Timeout() }
 func (s *State) Concurrency() int       { return s.UserSettings().Concurrency() }
 
-func (s *State) SaveUserSettings() error {
-	s.mu.RLock()
-	speedTest := s.settings.SpeedTest
-	geo := s.settings.Geo
-	s.mu.RUnlock()
-	if err := s.store.Set("speedtest", speedTest); err != nil {
+func (s *State) saveUserSettingsLocked() error {
+	if err := s.store.Set("speedtest", s.settings.SpeedTest); err != nil {
 		return err
 	}
-	return s.store.Set("geo", geo)
+	return s.store.Set("geo", s.settings.Geo)
 }
 
 func (s *State) UpdateAndSaveSettings(next UserSettings) error {
-	s.mu.RLock()
-	old := s.settings
-	s.mu.RUnlock()
-
 	s.mu.Lock()
-	s.settings = next
-	s.mu.Unlock()
+	defer s.mu.Unlock()
 
-	if err := s.SaveUserSettings(); err != nil {
-		s.mu.Lock()
+	old := s.settings
+	s.settings = next
+	if err := s.saveUserSettingsLocked(); err != nil {
 		s.settings = old
-		s.mu.Unlock()
 		return err
 	}
 	return nil
@@ -108,8 +99,13 @@ func (s *State) UpdateAndSaveSettings(next UserSettings) error {
 // UpdateWebsiteTargets 原子更新 WebsiteTargets 并持久化,避免长测速期间被覆盖。
 func (s *State) UpdateWebsiteTargets(targets []SpeedTestTarget) error {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	old := s.settings.SpeedTest.WebsiteTargets
 	s.settings.SpeedTest.WebsiteTargets = targets
-	speedTest := s.settings.SpeedTest
-	s.mu.Unlock()
-	return s.store.Set("speedtest", speedTest)
+	if err := s.store.Set("speedtest", s.settings.SpeedTest); err != nil {
+		s.settings.SpeedTest.WebsiteTargets = old
+		return err
+	}
+	return nil
 }

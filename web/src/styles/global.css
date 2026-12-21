@@ -55,7 +55,6 @@
 
   /* Size — Layout Dimensions */
   --header-height: 48px;
-  --log-panel-height: 260px;
   --control-pane-width: 252px;
   --log-col-time: 54px;
   --log-col-level: 38px;
@@ -172,22 +171,14 @@ body,
   color: var(--text-tertiary);
 }
 
-.section-label {
-  font-size: var(--font-sm);
-  font-weight: var(--weight-bold);
-  color: var(--text-secondary);
-  margin-bottom: var(--spacing-xs);
-}
-
 /* ==========================================================
  * Element Plus Overrides
  * ========================================================== */
 
-/* ── Input, Textarea, Select ── */
+/* ── Input & InputNumber ── */
 
 .el-input__wrapper,
-.el-textarea__inner,
-.el-input-number .el-input__wrapper {
+.el-textarea__inner {
   background: var(--bg-input) !important;
   border: 1px solid var(--border-soft) !important;
   box-shadow: none !important;
@@ -231,10 +222,6 @@ body,
   --el-input-number-bg-color: var(--bg-input);
 }
 
-.el-input-number .el-input__wrapper {
-  background-color: var(--bg-input);
-}
-
 .el-input-number__decrease,
 .el-input-number__increase {
   background: var(--bg-panel) !important;
@@ -274,7 +261,7 @@ body,
 
 .el-dialog__body {
   color: var(--text-secondary);
-  padding: var(--spacing-md) var(--spacing-md) !important;
+  padding: var(--spacing-md) !important;
   max-height: calc(90vh - var(--row-height) - var(--row-height-sm));
   overflow-y: auto;
   overflow-x: hidden;
@@ -376,11 +363,11 @@ body,
   line-height: 1.4;
 }
 
-.el-form--label-top .el-form-item__label {
-  padding-bottom: var(--spacing-xs);
-}
-
 /* ── Editable Card List（订阅管理 / 测速网站管理 共享样式）── */
+
+.el-dialog__body:has(> .manager) {
+  padding-top: var(--spacing-sm) !important;
+}
 
 .manager {
   display: flex;

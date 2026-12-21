@@ -13,7 +13,6 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"v2ray-server/pkg/types"
-	"v2ray-server/pkg/utils"
 )
 
 const proxyTag = "proxy"
@@ -50,77 +49,6 @@ func (c *APIClient) Close() {
 	if c.conn != nil {
 		_ = c.conn.Close()
 		c.conn = nil
-	}
-}
-
-// InjectAPIConfig 让 xray config 具备 gRPC HandlerService 与动态 proxy 出站模型（幂等）：
-//  1. 覆写顶层 "api"；
-//  2. 剔除静态 "proxy" 出站（由运行时生成或动态 AddOutbound 管理，避免 tag 冲突）；
-//  3. 追加/保留兜底 routing 规则，让未命中规则的流量走 "proxy"。
-func InjectAPIConfig(path string, port int) error {
-	var cfg map[string]any
-	if err := utils.ReadJSON(path, &cfg); err != nil {
-		return fmt.Errorf("read config: %w", err)
-	}
-
-	cfg["api"] = map[string]any{
-		"tag":      "api",
-		"listen":   fmt.Sprintf("127.0.0.1:%d", port),
-		"services": []string{"HandlerService"},
-	}
-	cfg["outbounds"] = dropStaticProxy(cfg["outbounds"])
-	cfg["routing"] = ensureProxyFallback(cfg["routing"])
-
-	if err := utils.WriteJSON(path, cfg); err != nil {
-		return fmt.Errorf("write config: %w", err)
-	}
-	return nil
-}
-
-func filterOut(items []any, drop func(map[string]any) bool) []any {
-	result := make([]any, 0, len(items))
-	for _, item := range items {
-		if m, ok := item.(map[string]any); ok && drop(m) {
-			continue
-		}
-		result = append(result, item)
-	}
-	return result
-}
-
-func dropStaticProxy(v any) []any {
-	outbounds, _ := v.([]any)
-	return filterOut(outbounds, func(m map[string]any) bool {
-		tag, _ := m["tag"].(string)
-		return tag == proxyTag
-	})
-}
-
-func ensureProxyFallback(v any) map[string]any {
-	routing, _ := v.(map[string]any)
-	if routing == nil {
-		routing = map[string]any{}
-	}
-	rules, _ := routing["rules"].([]any)
-	routing["rules"] = append(filterOut(rules, isProxyFallback),
-		map[string]any{"type": "field", "network": "tcp,udp", "outboundTag": proxyTag})
-	return routing
-}
-
-func isProxyFallback(rule map[string]any) bool {
-	t, _ := rule["type"].(string)
-	tag, _ := rule["outboundTag"].(string)
-	if t != "field" || tag != proxyTag {
-		return false
-	}
-	switch len(rule) {
-	case 2:
-		return true
-	case 3:
-		network, _ := rule["network"].(string)
-		return network == "tcp,udp"
-	default:
-		return false
 	}
 }
 

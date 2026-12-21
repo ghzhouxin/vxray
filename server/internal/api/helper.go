@@ -17,8 +17,6 @@ import (
 	"v2ray-server/pkg/response"
 )
 
-const ctxLogServiceKey = "vxray.log_service"
-
 func parseUintParam(c *gin.Context, key string) (uint, bool) {
 	id, err := strconv.ParseUint(c.Param(key), 10, 32)
 	if err != nil {
@@ -42,7 +40,7 @@ func parseIntQuery(c *gin.Context, key string) int {
 	return 0
 }
 
-func handleError(c *gin.Context, err error) bool {
+func (h *handler) handleError(c *gin.Context, err error) bool {
 	if err == nil {
 		return false
 	}
@@ -52,28 +50,27 @@ func handleError(c *gin.Context, err error) bool {
 	case errors.Is(err, gorm.ErrRecordNotFound):
 		response.NotFound(c, "资源不存在")
 	case errors.Is(err, service.ErrTunBusy):
-		response.Conflict(c, "TUN 模式正在切换中，请稍候", nil)
+		response.Conflict(c, "TUN 模式正在切换中，请稍候")
 	case errors.Is(err, service.ErrNodeSpeedTestRunning):
-		response.Conflict(c, "已有节点测速任务执行中", nil)
+		response.Conflict(c, "已有节点测速任务执行中")
 	case errors.Is(err, service.ErrWebsiteSpeedTestRunning):
-		response.Conflict(c, "网站测速进行中", nil)
+		response.Conflict(c, "网站测速进行中")
+	case errors.Is(err, service.ErrNoActiveNode):
+		response.BadRequest(c, "请先选择一个节点")
 	case errors.Is(err, service.ErrSubscriptionRefreshRunning):
-		response.Conflict(c, "已有订阅更新任务执行中", nil)
+		response.Conflict(c, "已有订阅更新任务执行中")
 	case errors.As(err, &syntaxErr), errors.As(err, &typeErr):
 		response.BadRequest(c, "JSON 格式错误: "+err.Error())
 	default:
-		if v, exists := c.Get(ctxLogServiceKey); exists {
-			if logSvc, ok := v.(*service.LogService); ok && logSvc != nil {
-				logSvc.Error(constants.TagApp, fmt.Sprintf("API 内部错误: %s %s", c.Request.Method, c.Request.URL.Path), map[string]any{
-					"method": c.Request.Method,
-					"path":   c.Request.URL.Path,
-					"error":  err.Error(),
-				})
-				response.InternalError(c, err.Error())
-				return true
-			}
+		if h.services != nil && h.services.Log != nil {
+			h.services.Log.Error(constants.TagApp, fmt.Sprintf("API 内部错误: %s %s", c.Request.Method, c.Request.URL.Path), map[string]any{
+				"method": c.Request.Method,
+				"path":   c.Request.URL.Path,
+				"error":  err.Error(),
+			})
+		} else {
+			log.Printf("api: internal error: %v", err)
 		}
-		log.Printf("api: internal error: %v", err)
 		response.InternalError(c, err.Error())
 	}
 	return true
@@ -130,7 +127,9 @@ func initSSE(c *gin.Context) {
 	c.Writer.Flush()
 }
 
-func streamProgressSSE(c *gin.Context, ch <-chan service.OperationProgress) {
+func streamProgressSSE(c *gin.Context, bus *service.ProgressBus) {
+	ch, unsub := bus.Subscribe()
+	defer unsub()
 	initSSE(c)
 
 	ctx := c.Request.Context()

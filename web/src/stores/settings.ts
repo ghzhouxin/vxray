@@ -26,17 +26,15 @@ function createSystemMeta(): SystemMeta {
 
 export const useSettingsStore = defineStore('settings', () => {
   const settings = ref<UserSettings>(createUserSettings())
-  const defaultSettings = ref<UserSettings>(createUserSettings())
   const systemMeta = ref<SystemMeta>(createSystemMeta())
   const loading = ref(false)
   const settingsSaving = ref(false)
 
   async function fetchConfigView() {
     await withLoading(loading, async () => {
-      const [view, defaults] = await Promise.all([settingsApi.get(), settingsApi.getDefault()])
-      Object.assign(settings.value, view.settings)
-      Object.assign(defaultSettings.value, defaults)
-      Object.assign(systemMeta.value, view.system)
+      const view = await settingsApi.get()
+      settings.value = view.settings
+      systemMeta.value = view.system
     })
   }
 
@@ -52,8 +50,7 @@ export const useSettingsStore = defineStore('settings', () => {
     await withLoading(settingsSaving, async () => {
       const defaults = await settingsApi.getDefault()
       await settingsApi.update(defaults)
-      Object.assign(settings.value, defaults)
-      Object.assign(defaultSettings.value, defaults)
+      settings.value = defaults
     })
   }
 

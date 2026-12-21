@@ -14,14 +14,12 @@ class Vxray < Formula
 
   def install
     bin.install "vxray"
-    (share/"vxray/web").install Dir["web/*"]
   end
 
   service do
     run [opt_bin/"vxray"]
     environment_variables(
       VXRAY_HOME: "#{Dir.home}/.vxray",
-      VXRAY_WEB_ROOT: "#{opt_prefix}/share/vxray/web",
       PATH: "#{Dir.home}/.local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin",
     )
     keep_alive true
@@ -30,6 +28,5 @@ class Vxray < Formula
 
   test do
     assert_predicate bin/"vxray", :exist?
-    assert_predicate share/"vxray/web/index.html", :exist?
   end
 end
