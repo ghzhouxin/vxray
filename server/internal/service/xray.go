@@ -109,10 +109,10 @@ func outboundFor(node *model.Node) types.Map {
 	if node != nil {
 		return xray.BuildOutbound(node.ToParsed())
 	}
-	return types.Map{"protocol": "blackhole"}
+	return xray.BlockOutbound()
 }
 
-// applyOutbound 把 node 的出站热下发给运行中的 xray；node 为 nil 时下发 blackhole 兜底。
+// applyOutbound 把 node 的出站热下发给运行中的 xray；node 为 nil 时下发阻断出站。
 func (s *XrayService) applyOutbound(node *model.Node) error {
 	return s.api.ApplyProxy(outboundFor(node))
 }

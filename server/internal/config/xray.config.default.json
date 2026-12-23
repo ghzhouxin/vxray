@@ -51,12 +51,14 @@
       "tag": "direct"
     },
     {
-      "protocol": "blackhole",
+      "protocol": "freedom",
       "tag": "block",
       "settings": {
-        "response": {
-          "type": "http"
-        }
+        "firewall": [
+          {
+            "action": "block"
+          }
+        ]
       }
     }
   ],

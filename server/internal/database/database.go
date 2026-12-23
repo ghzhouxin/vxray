@@ -28,10 +28,7 @@ func Init(path string) (*gorm.DB, error) {
 	if err := db.AutoMigrate(&model.Subscription{}, &model.Node{}, &model.Log{}, &model.Setting{}); err != nil {
 		return nil, fmt.Errorf("auto migrate: %w", err)
 	}
-	if err := repository.PrepareNodeIndexes(db); err != nil {
-		return nil, err
-	}
-	if err := repository.PrepareLogIndexes(db); err != nil {
+	if err := repository.PrepareIndexes(db); err != nil {
 		return nil, err
 	}
 	reclaimFreePages(db)

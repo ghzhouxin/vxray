@@ -129,8 +129,8 @@ func newParsedNode(name, protocol, address string, port int, rawConfig types.Map
 }
 
 func normalizeNetwork(network string) string {
-	if network == "" || network == types.NetworkRaw {
-		return types.NetworkTCP // 空值或 xray-core v25+ raw 别名归一化为 tcp
+	if network == "" || network == "none" || network == types.NetworkRaw {
+		return types.NetworkTCP // 空值、"none" 或 xray-core v25+ raw 别名归一化为 tcp
 	}
 	return network
 }

@@ -93,12 +93,8 @@ func bindQuery(c *gin.Context, req any) bool {
 }
 
 func parseStringListQuery(c *gin.Context, key string) []string {
-	raw := c.QueryArray(key + "[]")
-	if len(raw) == 0 {
-		raw = c.QueryArray(key)
-	}
 	var out []string
-	for _, item := range raw {
+	for _, item := range c.QueryArray(key) {
 		for _, part := range strings.Split(item, ",") {
 			if s := strings.TrimSpace(part); s != "" {
 				out = append(out, s)

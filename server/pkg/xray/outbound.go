@@ -1,8 +1,21 @@
 package xray
 
 import (
+	"fmt"
+
 	"v2ray-server/pkg/types"
+	"v2ray-server/pkg/utils"
 )
+
+// BlockOutbound 返回阻断出站配置。
+func BlockOutbound() types.Map {
+	return types.Map{
+		"protocol": "freedom",
+		"settings": types.Map{
+			"firewall": []types.Map{{"action": "block"}},
+		},
+	}
+}
 
 // BuildOutbound 根据 ParsedNode 的协议和 Transport 构建 xray-core outbound config。
 func BuildOutbound(n *types.ParsedNode) types.Map {
@@ -17,48 +30,26 @@ func BuildOutbound(n *types.ParsedNode) types.Map {
 }
 
 func buildSettings(n *types.ParsedNode) types.Map {
+	s := types.Map{"address": n.Address, "port": n.Port}
 	switch n.Protocol {
-	case types.ProtocolVMess, types.ProtocolVLESS:
-		return buildVNextSettings(n)
-	case types.ProtocolTrojan, types.ProtocolShadowsocks:
-		return buildServerSettings(n)
-	}
-	return types.Map{}
-}
-
-func buildVNextSettings(n *types.ParsedNode) types.Map {
-	user := types.Map{"id": n.RawConfig["uuid"]}
-	if n.Protocol == types.ProtocolVMess {
-		user["security"] = n.RawConfig["security"]
-	} else {
-		// VLESS
-		user["encryption"] = "none"
+	case types.ProtocolVMess:
+		s["id"] = n.RawConfig["uuid"]
+		s["security"] = n.RawConfig["security"]
+	case types.ProtocolVLESS:
+		s["id"] = n.RawConfig["uuid"]
+		s["encryption"] = "none"
 		if flow, ok := n.RawConfig["flow"]; ok {
-			user["flow"] = flow
+			s["flow"] = flow
 		}
-		if pe, ok := n.RawConfig["packetEncoding"]; ok {
-			user["packetEncoding"] = pe
-		}
+	case types.ProtocolTrojan:
+		s["password"] = n.RawConfig["password"]
+	case types.ProtocolShadowsocks:
+		s["method"] = n.RawConfig["method"]
+		s["password"] = n.RawConfig["password"]
+	default:
+		return types.Map{}
 	}
-	return types.Map{
-		"vnext": []types.Map{{
-			"address": n.Address,
-			"port":    n.Port,
-			"users":   []types.Map{user},
-		}},
-	}
-}
-
-func buildServerSettings(n *types.ParsedNode) types.Map {
-	server := types.Map{"address": n.Address, "port": n.Port}
-	if n.Protocol == types.ProtocolTrojan {
-		server["password"] = n.RawConfig["password"]
-	} else {
-		// Shadowsocks
-		server["method"] = n.RawConfig["method"]
-		server["password"] = n.RawConfig["password"]
-	}
-	return types.Map{"servers": []types.Map{server}}
+	return s
 }
 
 func buildStreamSettings(t types.Transport) types.Map {
@@ -185,8 +176,8 @@ func fillStreamSettings(ss types.Map, t types.Transport) {
 			if t.XHTTP.Extra != nil {
 				xh["extra"] = t.XHTTP.Extra
 			}
-			if t.XHTTP.XPaddingBytes != nil {
-				xh["xPaddingBytes"] = t.XHTTP.XPaddingBytes
+			if pb := formatInt32Range(t.XHTTP.XPaddingBytes); pb != "" {
+				xh["xPaddingBytes"] = pb
 			}
 			if t.XHTTP.XPaddingKey != "" {
 				xh["xPaddingKey"] = t.XHTTP.XPaddingKey
@@ -209,4 +200,19 @@ func fillStreamSettings(ss types.Map, t types.Transport) {
 			}
 		}
 	}
+}
+
+func formatInt32Range(m types.Map) string {
+	if len(m) == 0 {
+		return ""
+	}
+	minVal := utils.PortOf(m["min"])
+	maxVal := utils.PortOf(m["max"])
+	if minVal <= 0 {
+		return ""
+	}
+	if maxVal > minVal {
+		return fmt.Sprintf("%d-%d", minVal, maxVal)
+	}
+	return fmt.Sprintf("%d", minVal)
 }

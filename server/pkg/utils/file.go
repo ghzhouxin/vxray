@@ -87,6 +87,8 @@ func WriteJSON(path string, v any) error {
 // 解析订阅链接）静默失效。非法、缺失、非正数一律返回 0。
 func PortOf(v any) int {
 	switch p := v.(type) {
+	case int:
+		return max(p, 0)
 	case float64:
 		return max(int(p), 0)
 	case string:

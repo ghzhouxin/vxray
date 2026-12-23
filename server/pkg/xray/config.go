@@ -21,7 +21,7 @@ type RuntimeOptions struct {
 	EnableTun    bool
 	RoutingMode  string    // "rule" | "global" | "direct"
 	APIPort      int       // > 0 时覆写顶层 api 块，确保 gRPC HandlerService 可用
-	InitialProxy types.Map // 初始 proxy 出站；nil 时使用 blackhole 兜底
+	InitialProxy types.Map // 初始 proxy 出站；nil 时使用阻断出站兜底
 }
 
 // TunPreflight 描述本机开启 TUN 模式的前置环境检测结果。
@@ -61,11 +61,11 @@ func PrepareRuntimeConfig(srcConfigPath, dstConfigPath string, opts RuntimeOptio
 	logCfg["loglevel"] = "warning"
 	cfg["log"] = logCfg
 
-	proxyOut := types.Map{"protocol": "blackhole", "tag": proxyTag}
+	proxyOut := BlockOutbound()
 	if opts.InitialProxy != nil {
 		proxyOut = maps.Clone(opts.InitialProxy)
-		proxyOut["tag"] = proxyTag
 	}
+	proxyOut["tag"] = proxyTag
 	cfg["outbounds"] = append([]any{proxyOut}, dropStaticProxy(cfg["outbounds"])...)
 	cfg["routing"] = applyRoutingMode(cfg["routing"], opts.RoutingMode)
 
