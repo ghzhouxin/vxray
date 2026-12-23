@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"strconv"
@@ -68,6 +69,10 @@ func New(cfg Config) *SpeedTest {
 // TestTargets 是唯一测速原语：仅创建一次临时 core.Instance，按 Required 优先早停策略测目标列表。
 // 返回值 requiredOK 在全部 Required 目标均通过（或无 Required 目标）时为 true。
 func (st *SpeedTest) TestTargets(ctx context.Context, outbound types.Map, targets []Target) ([]Result, bool) {
+	return st.testTargets(ctx, outbound, targets, bypassTunInterface())
+}
+
+func (st *SpeedTest) testTargets(ctx context.Context, outbound types.Map, targets []Target, bindIface string) ([]Result, bool) {
 	results := make([]Result, len(targets))
 	if len(targets) == 0 {
 		return results, true
@@ -79,7 +84,7 @@ func (st *SpeedTest) TestTargets(ctx context.Context, outbound types.Map, target
 		return results, false
 	}
 
-	instance, err := st.createInstance(outbound)
+	instance, err := st.createInstance(outbound, bindIface)
 	if err != nil {
 		for i := range results {
 			results[i] = failResult(0, err.Error())
@@ -170,15 +175,16 @@ func (st *SpeedTest) TestNodes(ctx context.Context, nodes []Node, onResult func(
 	if len(nodes) == 0 || ctx.Err() != nil {
 		return
 	}
+	bindIface := bypassTunInterface()
 	passedChan := make(chan Node, st.cfg.Concurrency())
 	go func() {
-		st.tcpPrescreen(ctx, nodes, passedChan, onResult)
+		st.tcpPrescreen(ctx, nodes, bindIface, passedChan, onResult)
 		close(passedChan)
 	}()
-	st.testOutbounds(ctx, passedChan, onResult)
+	st.testOutbounds(ctx, passedChan, bindIface, onResult)
 }
 
-func (st *SpeedTest) tcpPrescreen(ctx context.Context, nodes []Node, passedChan chan<- Node, onResult func(Result)) {
+func (st *SpeedTest) tcpPrescreen(ctx context.Context, nodes []Node, bindIface string, passedChan chan<- Node, onResult func(Result)) {
 	const (
 		prescreenFactor = 2
 		maxPrescreen    = 256
@@ -189,6 +195,7 @@ func (st *SpeedTest) tcpPrescreen(ctx context.Context, nodes []Node, passedChan 
 	if budget <= 0 {
 		budget = time.Second
 	}
+	dialer := newDialer(bindIface)
 
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, concurrency)
@@ -205,7 +212,7 @@ func (st *SpeedTest) tcpPrescreen(ctx context.Context, nodes []Node, passedChan 
 		wg.Add(1)
 		go func(n Node) {
 			defer func() { <-sem; wg.Done() }()
-			if err := prescreenNode(ctx, n, budget); err != nil {
+			if err := prescreenNode(ctx, dialer, n, budget); err != nil {
 				if ctx.Err() != nil {
 					return
 				}
@@ -223,7 +230,7 @@ func (st *SpeedTest) tcpPrescreen(ctx context.Context, nodes []Node, passedChan 
 	wg.Wait()
 }
 
-func prescreenNode(parent context.Context, n Node, budget time.Duration) error {
+func prescreenNode(parent context.Context, dialer *net.Dialer, n Node, budget time.Duration) error {
 	if n.Addr == "" || n.Port == 0 {
 		return nil
 	}
@@ -231,7 +238,7 @@ func prescreenNode(parent context.Context, n Node, budget time.Duration) error {
 	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", net.JoinHostPort(n.Addr, strconv.Itoa(n.Port)))
+	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(n.Addr, strconv.Itoa(n.Port)))
 	if err != nil {
 		return fmt.Errorf("tcp prescreen: %w", err)
 	}
@@ -246,7 +253,7 @@ func prescreenNode(parent context.Context, n Node, budget time.Duration) error {
 	return nil
 }
 
-func (st *SpeedTest) testOutbounds(ctx context.Context, passedChan <-chan Node, onResult func(Result)) {
+func (st *SpeedTest) testOutbounds(ctx context.Context, passedChan <-chan Node, bindIface string, onResult func(Result)) {
 	sem := make(chan struct{}, st.cfg.Concurrency())
 	targets := []Target{{URL: st.getTargetURL()}}
 
@@ -269,7 +276,7 @@ func (st *SpeedTest) testOutbounds(ctx context.Context, passedChan <-chan Node, 
 			if n.BuildOutbound != nil {
 				outbound = n.BuildOutbound()
 			}
-			res, _ := st.TestTargets(ctx, outbound, targets)
+			res, _ := st.testTargets(ctx, outbound, targets, bindIface)
 			r := res[0]
 			r.NodeID = n.ID
 			if ctx.Err() != nil && r.Error != "" {
@@ -287,11 +294,11 @@ func (st *SpeedTest) getTargetURL() string {
 	return cmp.Or(st.cfg.TargetURL(), defaultTargetURL)
 }
 
-func (st *SpeedTest) createInstance(outbound types.Map) (*core.Instance, error) {
+func (st *SpeedTest) createInstance(outbound types.Map, bindIface string) (*core.Instance, error) {
 	cfg := map[string]any{
 		"log": map[string]any{"loglevel": "none"},
 		"outbounds": []any{
-			outbound,
+			withBoundInterface(outbound, bindIface),
 			map[string]any{"protocol": "freedom", "tag": "direct"},
 		},
 	}
@@ -308,12 +315,36 @@ func (st *SpeedTest) createInstance(outbound types.Map) (*core.Instance, error) 
 	return instance, nil
 }
 
+func cloneMapField(m types.Map, key string) types.Map {
+	switch v := m[key].(type) {
+	case types.Map:
+		return maps.Clone(v)
+	case map[string]any:
+		return maps.Clone(types.Map(v))
+	default:
+		return types.Map{}
+	}
+}
+
+func withBoundInterface(outbound types.Map, iface string) types.Map {
+	if iface == "" || outbound == nil {
+		return outbound
+	}
+	cloned := maps.Clone(outbound)
+	ss := cloneMapField(cloned, "streamSettings")
+	sockopt := cloneMapField(ss, "sockopt")
+	sockopt["interface"] = iface
+	ss["sockopt"] = sockopt
+	cloned["streamSettings"] = ss
+	return cloned
+}
+
 // FetchViaOutbound 经独立临时 core.Instance 发起单次 HTTP GET（用于出口 IP 探测等轻量请求）。
 func (st *SpeedTest) FetchViaOutbound(ctx context.Context, outbound types.Map, targetURL string, timeout time.Duration) ([]byte, error) {
 	if outbound == nil {
 		return nil, fmt.Errorf("outbound config is nil")
 	}
-	instance, err := st.createInstance(outbound)
+	instance, err := st.createInstance(outbound, bypassTunInterface())
 	if err != nil {
 		return nil, err
 	}

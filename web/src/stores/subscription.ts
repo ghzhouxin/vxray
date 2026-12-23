@@ -68,14 +68,12 @@ export const useSubscriptionStore = defineStore('subscription', () => {
         progress => operationStore.applyProgress(progress)
       )
       const isSingle = ids?.length === 1
-      const isBatch = !ids?.length
+      const prefix = !ids?.length ? '全部订阅' : '订阅'
       const last = operationStore.active
-      if (last?.failed && last.failed > 0) {
-        if (isSingle) msg.error('订阅更新失败')
-        else if (isBatch) msg.error(`全部订阅更新完成：成功 ${last.success}，失败 ${last.failed}`)
-        else msg.error(`订阅更新完成：成功 ${last.success}，失败 ${last.failed}`)
+      if (last?.failed) {
+        msg.error(isSingle ? '订阅更新失败' : `${prefix}更新完成：成功 ${last.success}，失败 ${last.failed}`)
       } else {
-        msg.success(isSingle ? '订阅更新成功' : isBatch ? '全部订阅更新完成' : '订阅更新完成')
+        msg.success(isSingle ? '订阅更新成功' : `${prefix}更新完成`)
       }
     } catch (error) {
       handleError(error, ids?.length ? '更新订阅失败' : '更新全部订阅失败')

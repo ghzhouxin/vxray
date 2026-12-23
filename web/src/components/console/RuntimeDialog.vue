@@ -52,9 +52,8 @@
 import { computed, ref, watch } from 'vue'
 import { xrayApi } from '@/api'
 import { useRuntimeStore, useSettingsStore } from '@/stores'
-import { withLoading } from '@/utils/async'
+import { executeAction } from '@/utils/async'
 import { copyText } from '@/utils/clipboard'
-import { handleError } from '@/utils/message'
 import type { EgressInfo } from '@/types'
 import AppDialog from '@/components/AppDialog.vue'
 
@@ -76,11 +75,10 @@ const egressText = computed(() => {
 })
 
 async function probeEgress() {
-  try {
-    egress.value = await withLoading(egressLoading, () => xrayApi.getEgress())
-  } catch (e) {
-    handleError(e, '探测出口 IP 失败')
-  }
+  await executeAction(
+    async () => { egress.value = await xrayApi.getEgress() },
+    { loading: egressLoading, errorMsg: '探测出口 IP 失败' }
+  )
 }
 
 watch(() => props.modelValue, open => {
