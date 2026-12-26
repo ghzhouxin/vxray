@@ -27,13 +27,16 @@
           </div>
           <div v-if="card.sub && expandedKey !== card.key" class="card-meta">
             <span>{{ card.sub.node_count }} 节点</span>
+            <span v-if="card.mirrors > 1">{{ card.mirrors }} 个镜像</span>
             <span>{{ card.sub.last_sync_at ? formatTime(card.sub.last_sync_at) : '未同步' }}</span>
             <span v-if="card.sub.last_sync_status === 'failed'" class="status-failed">更新失败</span>
           </div>
           <div v-if="expandedKey === card.key" class="card-body">
             <el-form :ref="(el: unknown) => setFormRef(card.key, el)" :model="form" :rules="rules" label-position="top">
               <el-form-item label="名称" prop="name"><el-input v-model="form.name" /></el-form-item>
-              <el-form-item label="订阅地址" prop="url"><el-input v-model="form.url" type="textarea" :rows="3" /></el-form-item>
+              <el-form-item label="订阅地址（支持多行镜像）" prop="url">
+                <el-input v-model="form.url" type="textarea" :rows="4" placeholder="每行一个地址，拉取失败时按顺序自动回退到下一个镜像" />
+              </el-form-item>
             </el-form>
           </div>
         </div>
@@ -67,13 +70,17 @@ const formRefs = new Map<string | number, FormInstance>()
 const { expandedKey, form, startCreate, startEdit, cancelEdit } = useCardEditor<SubscriptionFormData>({ name: '', url: '' })
 const editingId = computed(() => typeof expandedKey.value === 'number' ? expandedKey.value : null)
 const cards = computed(() => [
-  ...(expandedKey.value === 'new' ? [{ key: 'new' as const, sub: null }] : []),
-  ...subscriptionStore.subscriptions.map(sub => ({ key: sub.id, sub }))
+  ...(expandedKey.value === 'new' ? [{ key: 'new' as const, sub: null, mirrors: 0 }] : []),
+  ...subscriptionStore.subscriptions.map(sub => ({ key: sub.id, sub, mirrors: mirrorCount(sub.url) }))
 ])
 
 const rules: FormRules = {
   name: [{ required: true, message: '请输入订阅名称', trigger: 'blur' }],
   url: [{ required: true, message: '请输入订阅地址', trigger: 'blur' }]
+}
+
+function mirrorCount(url: string) {
+  return url.split(/\r?\n/).map(s => s.trim()).filter(Boolean).length
 }
 
 function setFormRef(key: string | number, el: unknown) {

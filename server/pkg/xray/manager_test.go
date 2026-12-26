@@ -1,8 +1,10 @@
 package xray
 
 import (
+	"io"
 	"net"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -76,12 +78,19 @@ func TestPrepareRuntimeConfig(t *testing.T) {
 	if err := utils.WriteJSON(src, raw); err != nil {
 		t.Fatalf("write src: %v", err)
 	}
-	if err := PrepareRuntimeConfig(src, dst, RuntimeOptions{
+	forwards, err := PrepareRuntimeConfig(src, dst, RuntimeOptions{
 		EnableTun:   true,
 		RoutingMode: "rule",
 		APIPort:     18890,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("PrepareRuntimeConfig: %v", err)
+	}
+	if len(forwards) != 1 || forwards[0].Listen != "127.0.0.1:18888" {
+		t.Fatalf("expected 1 forward for 127.0.0.1:18888, got %+v", forwards)
+	}
+	if forwards[0].Target == forwards[0].Listen {
+		t.Fatalf("expected isolated internal target port, got %+v", forwards[0])
 	}
 
 	var tunCfg map[string]any
@@ -96,6 +105,10 @@ func TestPrepareRuntimeConfig(t *testing.T) {
 	if len(inbounds) != 2 {
 		t.Fatalf("expected 2 inbounds after tun injection, got %d", len(inbounds))
 	}
+	socksIn, _ := inbounds[0].(map[string]any)
+	if got := net.JoinHostPort(socksIn["listen"].(string), strconv.Itoa(utils.PortOf(socksIn["port"]))); got != forwards[0].Target {
+		t.Fatalf("expected socks inbound rewritten to %s, got %s", forwards[0].Target, got)
+	}
 	outbounds, _ := tunCfg["outbounds"].([]any)
 	if len(outbounds) != 2 {
 		t.Fatalf("expected initial proxy + direct outbounds in tun config, got %v", outbounds)
@@ -109,4 +122,59 @@ func TestPrepareRuntimeConfig(t *testing.T) {
 	if _, hasAPI := srcCfg["api"]; hasAPI {
 		t.Fatalf("expected source config.json to remain untouched, got api=%v", srcCfg["api"])
 	}
+}
+
+func TestPortRelayForwardsAndReleases(t *testing.T) {
+	backend, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen backend: %v", err)
+	}
+	defer backend.Close()
+	go func() {
+		for {
+			c, err := backend.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_, _ = io.Copy(conn, conn)
+			}(c)
+		}
+	}()
+
+	listenPort, err := FreeTCPPort()
+	if err != nil {
+		t.Fatalf("FreeTCPPort: %v", err)
+	}
+	listenAddr := net.JoinHostPort("127.0.0.1", strconv.Itoa(listenPort))
+
+	relay := NewPortRelay()
+	defer relay.Stop()
+	if err := relay.Start([]PortForward{{Listen: listenAddr, Target: backend.Addr().String()}}); err != nil {
+		t.Fatalf("relay.Start: %v", err)
+	}
+
+	conn, err := net.DialTimeout("tcp", listenAddr, time.Second)
+	if err != nil {
+		t.Fatalf("dial relay: %v", err)
+	}
+	if _, err := conn.Write([]byte("ping")); err != nil {
+		_ = conn.Close()
+		t.Fatalf("write: %v", err)
+	}
+	_ = conn.(*net.TCPConn).CloseWrite()
+	resp, err := io.ReadAll(conn)
+	_ = conn.Close()
+	if err != nil || string(resp) != "ping" {
+		t.Fatalf("expected echo 'ping', got %q (err=%v)", string(resp), err)
+	}
+
+	// 停止后同 UID 应能立即重新绑定原端口
+	relay.Stop()
+	ln, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		t.Fatalf("expected %s immediately re-bindable after Stop: %v", listenAddr, err)
+	}
+	_ = ln.Close()
 }

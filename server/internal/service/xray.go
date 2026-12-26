@@ -26,6 +26,7 @@ type XrayService struct {
 	user            *xray.Manager
 	root            *xray.Manager
 	api             *xray.APIClient
+	relay           *xray.PortRelay
 	proxy           *proxy.Manager
 	nodeRepo        *repository.NodeRepository
 	cfg             *config.State
@@ -58,6 +59,7 @@ func NewXrayService(
 		user:     userMgr,
 		root:     rootMgr,
 		api:      xray.NewAPIClient(meta.APIPort),
+		relay:    xray.NewPortRelay(),
 		proxy:    proxyMgr,
 		nodeRepo: nodeRepo,
 		cfg:      cfg,
@@ -118,19 +120,26 @@ func (s *XrayService) applyOutbound(node *model.Node) error {
 }
 
 // prepareConfig 统一生成用户态或 TUN 态运行时配置（不修改用户原始 config.json）。
-func (s *XrayService) prepareConfig(enableTun bool) (string, error) {
+// TUN 模式下分配独立 API 端口与内部 inbound 端口，避免与用户态 xray 跨 UID 争抢端口。
+func (s *XrayService) prepareConfig(enableTun bool) (string, int, []xray.PortForward, error) {
 	paths := s.cfg.SystemMeta().Paths
 	dst := paths.RuntimeConfigPath
+	apiPort := s.apiPort()
 	if enableTun {
 		dst = paths.TunConfigPath
+		p, err := xray.FreeTCPPort()
+		if err != nil {
+			return "", 0, nil, err
+		}
+		apiPort = p
 	}
-	err := xray.PrepareRuntimeConfig(paths.XrayConfigPath, dst, xray.RuntimeOptions{
+	forwards, err := xray.PrepareRuntimeConfig(paths.XrayConfigPath, dst, xray.RuntimeOptions{
 		EnableTun:    enableTun,
 		RoutingMode:  s.cfg.RoutingMode(),
-		APIPort:      s.apiPort(),
+		APIPort:      apiPort,
 		InitialProxy: outboundFor(s.GetActiveNode()),
 	})
-	return dst, err
+	return dst, apiPort, forwards, err
 }
 
 func (s *XrayService) waitPortsFree(configPath string, timeout time.Duration) {
@@ -141,7 +150,7 @@ func (s *XrayService) waitPortsFree(configPath string, timeout time.Duration) {
 
 // launchLocked 统一启动入口（须持有 opMu）：生成运行时配置 → 等待端口释放 → 启动对应 Manager。
 func (s *XrayService) launchLocked(tun bool, portWait time.Duration, retry bool) error {
-	configPath, err := s.prepareConfig(tun)
+	configPath, apiPort, forwards, err := s.prepareConfig(tun)
 	if err != nil {
 		return fmt.Errorf("prepare runtime config: %w", err)
 	}
@@ -151,10 +160,22 @@ func (s *XrayService) launchLocked(tun bool, portWait time.Duration, retry bool)
 	if tun {
 		mgr = s.root
 	}
-	if !retry {
-		return mgr.Start(configPath)
+	if retry {
+		err = startManagerWithRetry(mgr, configPath, userStartDeadline)
+	} else {
+		err = mgr.Start(configPath)
 	}
-	return startManagerWithRetry(mgr, configPath, userStartDeadline)
+	if err != nil {
+		return err
+	}
+	if tun {
+		if err := s.relay.Start(forwards); err != nil {
+			_ = s.root.Stop()
+			return fmt.Errorf("start tun port relay: %w", err)
+		}
+	}
+	s.api.SetPort(apiPort)
+	return nil
 }
 
 func startManagerWithRetry(mgr *xray.Manager, configPath string, deadline time.Duration) error {
@@ -217,6 +238,7 @@ func (s *XrayService) Stop() error {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 
+	s.relay.Stop()
 	if s.TunEnabled() || (s.root != nil && s.root.Running()) {
 		s.shutdownTunLocked() // 停 root 即可，无需先恢复 user 再停
 	}

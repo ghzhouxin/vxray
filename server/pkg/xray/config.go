@@ -35,10 +35,12 @@ type TunPreflight struct {
 
 // PrepareRuntimeConfig 读取用户配置 srcConfigPath，按运行选项生成实际运行配置写到 dstConfigPath，
 // 始终不修改用户原始 config.json。
-func PrepareRuntimeConfig(srcConfigPath, dstConfigPath string, opts RuntimeOptions) error {
+// EnableTun 为 true 时，会把带端口的 inbound 改写到临时空闲端口，并返回需要由用户态 vxray 转发的映射，
+// 确保 root xray 不占用用户态端口，彻底消除 root → user 交接时的 macOS 30s TIME_WAIT。
+func PrepareRuntimeConfig(srcConfigPath, dstConfigPath string, opts RuntimeOptions) ([]PortForward, error) {
 	var cfg map[string]any
 	if err := utils.ReadJSON(srcConfigPath, &cfg); err != nil {
-		return fmt.Errorf("read source config: %w", err)
+		return nil, fmt.Errorf("read source config: %w", err)
 	}
 
 	if opts.APIPort > 0 {
@@ -48,7 +50,13 @@ func PrepareRuntimeConfig(srcConfigPath, dstConfigPath string, opts RuntimeOptio
 			"services": []string{"HandlerService"},
 		}
 	}
+	var forwards []PortForward
 	if opts.EnableTun {
+		var err error
+		cfg["inbounds"], forwards, err = isolateTunInbounds(cfg["inbounds"])
+		if err != nil {
+			return nil, err
+		}
 		cfg["inbounds"] = injectTunInboundList(cfg["inbounds"])
 	}
 
@@ -70,9 +78,47 @@ func PrepareRuntimeConfig(srcConfigPath, dstConfigPath string, opts RuntimeOptio
 	cfg["routing"] = applyRoutingMode(cfg["routing"], opts.RoutingMode)
 
 	if err := utils.WriteJSON(dstConfigPath, cfg); err != nil {
-		return fmt.Errorf("write runtime config: %w", err)
+		return nil, fmt.Errorf("write runtime config: %w", err)
 	}
-	return nil
+	return forwards, nil
+}
+
+// isolateTunInbounds 把用户配置中带端口的 inbound 迁移至 127.0.0.1 上的空闲端口，
+// 并返回「原对外地址 → 内部空闲端口」转发清单。
+func isolateTunInbounds(v any) ([]any, []PortForward, error) {
+	inbounds, _ := v.([]any)
+	out := make([]any, 0, len(inbounds))
+	var forwards []PortForward
+	for _, ib := range inbounds {
+		ibMap, ok := ib.(map[string]any)
+		if !ok {
+			out = append(out, ib)
+			continue
+		}
+		port := utils.PortOf(ibMap["port"])
+		if port <= 0 {
+			out = append(out, ibMap)
+			continue
+		}
+		cloned := maps.Clone(ibMap)
+		host, _ := cloned["listen"].(string)
+		host = strings.TrimSpace(host)
+		if host == "" {
+			host = "127.0.0.1"
+		}
+		internalPort, err := FreeTCPPort()
+		if err != nil {
+			return nil, nil, err
+		}
+		cloned["listen"] = "127.0.0.1"
+		cloned["port"] = internalPort
+		forwards = append(forwards, PortForward{
+			Listen: net.JoinHostPort(host, strconv.Itoa(port)),
+			Target: net.JoinHostPort("127.0.0.1", strconv.Itoa(internalPort)),
+		})
+		out = append(out, cloned)
+	}
+	return out, forwards, nil
 }
 
 func defaultTunInbound() map[string]any {

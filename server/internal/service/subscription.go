@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -24,6 +25,8 @@ import (
 const (
 	progressTypeSubscription = "subscription_update"
 	maxRefreshConcurrency    = 4
+	singleFetchTimeout       = 30 * time.Second
+	mirrorFetchTimeout       = 15 * time.Second
 )
 
 var ErrSubscriptionRefreshRunning = errors.New("subscription_refresh_running")
@@ -100,13 +103,23 @@ func (s *SubscriptionService) Get(id uint) (*model.Subscription, error) {
 }
 
 func (s *SubscriptionService) Create(sub *model.Subscription) error {
-	err := s.repo.Create(sub)
+	normalized, err := normalizeSubscriptionURL(sub.URL)
+	if err != nil {
+		return err
+	}
+	sub.URL = normalized
+	err = s.repo.Create(sub)
 	s.log("创建订阅", sub.ID, sub.Name, err)
 	return err
 }
 
 func (s *SubscriptionService) Update(sub *model.Subscription) (*model.Subscription, error) {
-	err := s.repo.Update(sub)
+	normalized, err := normalizeSubscriptionURL(sub.URL)
+	if err != nil {
+		return nil, err
+	}
+	sub.URL = normalized
+	err = s.repo.Update(sub)
 	s.log("更新订阅", sub.ID, sub.Name, err)
 	if err != nil {
 		return nil, err
@@ -223,7 +236,7 @@ func (s *SubscriptionService) updateNodes(ctx context.Context, id uint) error {
 		ifNoneMatch = sub.ETag
 	}
 	fetchStart := time.Now()
-	body, etag, notModified, err := s.fetchContent(ctx, sub.URL, ifNoneMatch)
+	body, etag, notModified, err := s.fetchWithFallback(ctx, id, parseSubscriptionURLs(sub.URL), ifNoneMatch)
 	fetchMs := time.Since(fetchStart).Milliseconds()
 	if err != nil {
 		return s.fail(id, "拉取订阅", err, fetchMs, start)
@@ -268,6 +281,72 @@ func (s *SubscriptionService) updateNodes(ctx context.Context, id uint) error {
 	}
 	s.markSuccess(id, sub.Name, msg, fetchMs, start)
 	return nil
+}
+
+func parseSubscriptionURLs(raw string) []string {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	seen := make(map[string]struct{}, len(lines))
+	urls := make([]string, 0, len(lines))
+	for _, line := range lines {
+		u := strings.TrimSpace(line)
+		if u == "" {
+			continue
+		}
+		if _, dup := seen[u]; dup {
+			continue
+		}
+		seen[u] = struct{}{}
+		urls = append(urls, u)
+	}
+	return urls
+}
+
+func normalizeSubscriptionURL(raw string) (string, error) {
+	urls := parseSubscriptionURLs(raw)
+	if len(urls) == 0 {
+		return "", fmt.Errorf("订阅地址不能为空")
+	}
+	return strings.Join(urls, "\n"), nil
+}
+
+// fetchWithFallback 按顺序尝试多个镜像地址；仅首地址携带 If-None-Match，避免跨镜像 ETag 语义不一致。
+func (s *SubscriptionService) fetchWithFallback(ctx context.Context, id uint, urls []string, ifNoneMatch string) ([]byte, string, bool, error) {
+	if len(urls) == 0 {
+		return nil, "", false, fmt.Errorf("订阅地址为空")
+	}
+	attemptTimeout := singleFetchTimeout
+	if len(urls) > 1 {
+		attemptTimeout = mirrorFetchTimeout
+	}
+
+	var lastErr error
+	for i, u := range urls {
+		if ctx.Err() != nil {
+			return nil, "", false, ctx.Err()
+		}
+		etagHeader := ""
+		if i == 0 {
+			etagHeader = ifNoneMatch
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, attemptTimeout)
+		body, etag, notModified, err := s.fetchContent(attemptCtx, u, etagHeader)
+		cancel()
+		if err == nil {
+			if i > 0 {
+				s.logger.Info("订阅已通过备用镜像拉取成功", map[string]any{"id": id, "mirror_index": i + 1, "url": u})
+				etag = "" // 仅持久化首地址的 ETag，避免跨镜像 ETag 错配
+			}
+			return body, etag, notModified, nil
+		}
+		lastErr = err
+		if i+1 < len(urls) {
+			s.logger.Info("订阅镜像拉取失败，切换下一个镜像", map[string]any{"id": id, "mirror_index": i + 1, "url": u, "error": err.Error()})
+		}
+	}
+	if len(urls) > 1 {
+		return nil, "", false, fmt.Errorf("全部 %d 个镜像拉取失败: %w", len(urls), lastErr)
+	}
+	return nil, "", false, lastErr
 }
 
 func (s *SubscriptionService) fetchContent(ctx context.Context, url, ifNoneMatch string) (body []byte, etag string, notModified bool, err error) {

@@ -138,26 +138,23 @@ func (m *Manager) setMacOSProxy(settings ProxySettings, enable bool) error {
 	enableSOCKS := enable && settings.SOCKSPort > 0
 	var errs []error
 	for _, s := range services {
+		// -setwebproxy/-setsecurewebproxy/-setsocksfirewallproxy 会同时开启对应代理状态，
+		// 仅在关闭时调用 -set*proxystate off，开启场景命令数减半。
 		if enableHTTP {
 			p := strconv.Itoa(settings.HTTPPort)
 			runProxyCmd(&errs, "-setwebproxy", s, settings.Host, p)
 			runProxyCmd(&errs, "-setsecurewebproxy", s, settings.Host, p)
+		} else {
+			runProxyCmd(&errs, "-setwebproxystate", s, "off")
+			runProxyCmd(&errs, "-setsecurewebproxystate", s, "off")
 		}
 		if enableSOCKS {
 			runProxyCmd(&errs, "-setsocksfirewallproxy", s, settings.Host, strconv.Itoa(settings.SOCKSPort))
+		} else {
+			runProxyCmd(&errs, "-setsocksfirewallproxystate", s, "off")
 		}
-		runProxyCmd(&errs, "-setwebproxystate", s, onOff(enableHTTP))
-		runProxyCmd(&errs, "-setsecurewebproxystate", s, onOff(enableHTTP))
-		runProxyCmd(&errs, "-setsocksfirewallproxystate", s, onOff(enableSOCKS))
 	}
 	return errors.Join(errs...)
-}
-
-func onOff(on bool) string {
-	if on {
-		return "on"
-	}
-	return "off"
 }
 
 func runProxyCmd(errs *[]error, args ...string) {

@@ -131,7 +131,7 @@ func reapFrontend(proc *process.Process, timeout time.Duration) {
 
 // waitRootGone 轮询直到 root pid 消失，返回是否在超时内消失。
 func waitRootGone(pid int, timeout time.Duration) bool {
-	return pollUntil(timeout, 200*time.Millisecond, func() bool { return !rootAlive(pid) })
+	return pollUntil(timeout, 50*time.Millisecond, func() bool { return !rootAlive(pid) })
 }
 
 // cleanupStaleRoot 清理上次会话残留的 root xray：按 config 路径 rediscover 真实 pid，

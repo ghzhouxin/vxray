@@ -32,9 +32,6 @@ func (s TunState) String() string {
 var ErrTunBusy = errors.New("tun mode is transitioning, please wait")
 
 const (
-	// tunHandoverWait 覆盖 macOS 跨 UID（root ↔ user）交接时的 2*MSL（30s）TIME_WAIT 窗口；
-	// 端口空闲时会立即返回，不增加正常切换耗时。
-	tunHandoverWait        = 35 * time.Second
 	userStartDeadline      = 10 * time.Second
 	userStartRetryInterval = 500 * time.Millisecond
 )
@@ -70,7 +67,7 @@ func (s *XrayService) EnableTun() error {
 			return s.enableTunFailedLocked("停止用户态 xray 失败", err)
 		}
 	}
-	if err := s.launchLocked(true, tunHandoverWait, false); err != nil {
+	if err := s.launchLocked(true, userPortWait, false); err != nil {
 		return s.enableTunFailedLocked("启动 root xray 失败", err)
 	}
 
@@ -114,12 +111,13 @@ func (s *XrayService) fallbackToUserLocked() error {
 	s.tunState.Store(int32(TunTransitioning))
 	defer s.tunState.Store(int32(TunDisabled))
 
+	s.relay.Stop()
 	if s.root != nil && s.root.Running() {
 		if err := s.root.Stop(); err != nil {
 			s.tunLog.Error("回退停止 root xray 失败", map[string]any{"error": err.Error()})
 		}
 	}
-	if err := s.launchLocked(false, tunHandoverWait, true); err != nil {
+	if err := s.launchLocked(false, userPortWait, true); err != nil {
 		s.tunLog.Error("恢复用户态 xray 失败", map[string]any{"error": err.Error()})
 		return err
 	}
@@ -145,6 +143,7 @@ func (s *XrayService) handleRootCrash() {
 }
 
 func (s *XrayService) shutdownTunLocked() {
+	s.relay.Stop()
 	if s.root != nil {
 		if err := s.root.Stop(); err != nil {
 			s.tunLog.Error("关闭 TUN root xray 失败", map[string]any{"error": err.Error()})
@@ -159,7 +158,7 @@ func (s *XrayService) restartRootLocked() error {
 		s.tunState.Store(int32(TunEnabled))
 		return fmt.Errorf("stop root xray: %w", err)
 	}
-	if err := s.launchLocked(true, tunHandoverWait, false); err != nil {
+	if err := s.launchLocked(true, userPortWait, false); err != nil {
 		s.tunLog.Error("重启 root xray 失败，回退用户态模式", map[string]any{"error": err.Error()})
 		_ = s.fallbackToUserLocked()
 		return fmt.Errorf("start root xray: %w", err)

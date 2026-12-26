@@ -28,6 +28,26 @@ func NewAPIClient(port int) *APIClient {
 	return &APIClient{port: port}
 }
 
+// SetPort 切换目标 API 端口；端口变化时释放旧连接，下次调用自动重连。
+func (c *APIClient) SetPort(port int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.port == port {
+		return
+	}
+	c.port = port
+	if c.conn != nil {
+		_ = c.conn.Close()
+		c.conn = nil
+	}
+}
+
+func (c *APIClient) currentPort() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.port
+}
+
 func (c *APIClient) dial() (*grpc.ClientConn, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -54,8 +74,9 @@ func (c *APIClient) Close() {
 
 // ApplyProxy 经 HandlerService 热替换 proxy 出站：先移除旧 handler（不存在则忽略），再重新 Add。
 func (c *APIClient) ApplyProxy(outbound types.Map) error {
-	if !pollUntil(3*time.Second, 100*time.Millisecond, func() bool { return portDialable(c.port) }) {
-		return fmt.Errorf("xray api not reachable on 127.0.0.1:%d", c.port)
+	port := c.currentPort()
+	if !pollUntil(3*time.Second, 100*time.Millisecond, func() bool { return portDialable(port) }) {
+		return fmt.Errorf("xray api not reachable on 127.0.0.1:%d", port)
 	}
 
 	raw, err := json.Marshal(outbound)
