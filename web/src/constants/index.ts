@@ -15,7 +15,7 @@ export const NODE_OVERSCAN = 8
 export const NODE_LOAD_MORE_THRESHOLD = 260
 export const NODE_VIEWPORT_HEIGHT_DEFAULT = 520
 
-export const TOOLTIP_SHOW_AFTER_MS = 2000
+export const TOOLTIP_SHOW_AFTER_MS = 400
 
 export const SPEEDTEST_TIMEOUT_MIN = 1000
 export const SPEEDTEST_TIMEOUT_MAX = 30000
@@ -38,3 +38,12 @@ export const ROUTING_LABELS: Record<'rule' | 'global' | 'direct', string> = {
   global: '全局',
   direct: '直连'
 }
+
+export const CONSOLE_SHORTCUTS = [
+  { id: 'logs', label: '日志面板', key: 'Alt+G', code: 'KeyG' },
+  { id: 'auto', label: '自动优选', key: 'Alt+R', code: 'KeyR' },
+  { id: 'retest', label: '补测超时', key: 'Alt+T', code: 'KeyT' },
+  { id: 'available', label: '重测可用', key: 'Alt+V', code: 'KeyV' },
+  { id: 'deleteFailed', label: '清理失效', key: 'Alt+D', code: 'KeyD' },
+  { id: 'refreshSubs', label: '更新订阅', key: 'Alt+S', code: 'KeyS' }
+] as const

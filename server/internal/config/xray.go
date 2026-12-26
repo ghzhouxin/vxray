@@ -10,6 +10,7 @@ import (
 	"os/exec"
 
 	"v2ray-server/pkg/utils"
+	"v2ray-server/pkg/xray"
 )
 
 //go:embed xray.config.default.json
@@ -27,6 +28,7 @@ func (s *State) WriteXrayConfig(cfg any) error {
 	if err := utils.WriteJSON(s.SystemMeta().Paths.XrayConfigPath, cfg); err != nil {
 		return fmt.Errorf("write xray config: %w", err)
 	}
+	s.refreshXrayPorts()
 	return nil
 }
 
@@ -62,37 +64,17 @@ type XrayPorts struct {
 	SOCKSPort int
 }
 
-func (s *State) XrayPorts() (*XrayPorts, error) {
-	cfg, err := s.ReadXrayConfig()
-	if err != nil {
-		return nil, err
-	}
-	ports := &XrayPorts{}
-	inbounds, ok := cfg["inbounds"].([]any)
-	if !ok {
-		return ports, nil
-	}
-	for _, ib := range inbounds {
-		inbound, ok := ib.(map[string]any)
-		if !ok {
-			continue
-		}
-		protocol, ok := inbound["protocol"].(string)
-		if !ok {
-			continue
-		}
-		port := utils.PortOf(inbound["port"])
-		if port == 0 {
-			continue
-		}
-		switch protocol {
-		case "http":
-			ports.HTTPPort = port
-		case "socks":
-			ports.SOCKSPort = port
-		}
-	}
-	return ports, nil
+func (s *State) refreshXrayPorts() {
+	httpPort, socksPort := xray.ExtractProxyPorts(s.SystemMeta().Paths.XrayConfigPath)
+	s.mu.Lock()
+	s.xrayPorts = XrayPorts{HTTPPort: httpPort, SOCKSPort: socksPort}
+	s.mu.Unlock()
+}
+
+func (s *State) XrayPorts() XrayPorts {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.xrayPorts
 }
 
 const (
@@ -111,14 +93,19 @@ func (s *State) RoutingMode() string {
 	return cmp.Or(s.routingMode, RoutingModeRule)
 }
 
+var ErrInvalidRoutingMode = errors.New("invalid routing mode")
+
 func (s *State) SetRoutingMode(mode string) error {
 	if !IsValidRoutingMode(mode) {
-		return fmt.Errorf("invalid routing mode: %s", mode)
+		return fmt.Errorf("%w: %s", ErrInvalidRoutingMode, mode)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.store.Set("routing_mode", mode); err != nil {
+		return err
+	}
 	s.routingMode = mode
-	return s.store.Set("routing_mode", mode)
+	return nil
 }
 
 func (s *State) ActiveNodeID() uint {
@@ -130,8 +117,11 @@ func (s *State) ActiveNodeID() uint {
 func (s *State) SetActiveNodeID(id uint) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.store.Set("active_node_id", id); err != nil {
+		return err
+	}
 	s.activeNodeID = id
-	return s.store.Set("active_node_id", id)
+	return nil
 }
 
 func (s *State) GeoUpdateURL() (geoIP, geoSite string, ok bool) {

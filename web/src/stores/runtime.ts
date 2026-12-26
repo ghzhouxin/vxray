@@ -55,11 +55,6 @@ export const useRuntimeStore = defineStore('runtime', () => {
     return tunPreflight.value
   }
 
-  function openRuntimeModal() {
-    openModal('runtime')
-    fetchTunPreflight().catch(() => {})
-  }
-
   async function togglePower() {
     const stopping = isRunning.value
     await executeAction(
@@ -93,7 +88,7 @@ export const useRuntimeStore = defineStore('runtime', () => {
       if (check && !check.ready) {
         msg.warning(check.issues.join('；') || 'TUN 环境未就绪', {
           actionLabel: '查看配置',
-          onAction: openRuntimeModal
+          onAction: () => openModal('runtime')
         })
         return
       }
@@ -128,7 +123,7 @@ export const useRuntimeStore = defineStore('runtime', () => {
     proxyEnabled, ports, tunPreflight,
     powerLoading, routingLoading, tunLoading, proxyLoading,
     applyRuntime, refreshConsole, refreshConsoleAndNodes,
-    fetchTunPreflight, openRuntimeModal,
+    fetchTunPreflight,
     togglePower, toggleSystemProxy, toggleTun, changeRoutingMode
   }
 })

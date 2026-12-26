@@ -7,8 +7,7 @@ import (
 	"net/http"
 	"os"
 	"sync"
-
-	"v2ray-server/pkg/utils"
+	"time"
 )
 
 type Options struct {
@@ -25,7 +24,7 @@ type Manager struct {
 }
 
 func NewManager(opts Options) *Manager {
-	return &Manager{opts: opts, client: utils.LongRunningHTTPClient()}
+	return &Manager{opts: opts, client: &http.Client{Timeout: 5 * time.Minute}}
 }
 
 func (m *Manager) GetFileInfo() map[string]any {

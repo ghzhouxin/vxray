@@ -18,12 +18,14 @@ import { DIALOG_WIDTH_DEFAULT } from '@/constants'
 
 defineOptions({ inheritAttrs: false })
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   modelValue: boolean
   title: string
   width?: string
+  fullHeight?: boolean
 }>(), {
-  width: DIALOG_WIDTH_DEFAULT
+  width: DIALOG_WIDTH_DEFAULT,
+  fullHeight: false
 })
 
 const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
@@ -32,6 +34,6 @@ const attrs = useAttrs()
 
 const dialogAttrs = computed(() => ({
   ...attrs,
-  class: ['app-dialog', attrs.class]
+  class: [attrs.class, { 'vx-dialog-full': props.fullHeight }]
 }))
 </script>

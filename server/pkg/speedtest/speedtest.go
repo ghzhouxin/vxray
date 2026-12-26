@@ -11,10 +11,10 @@ import (
 	"net"
 	"net/http"
 	"strconv"
-	"sync"
 	"time"
 
 	"v2ray-server/pkg/types"
+	"v2ray-server/pkg/utils"
 
 	xraynet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/core"
@@ -125,29 +125,18 @@ func (st *SpeedTest) measureBatch(ctx context.Context, instance *core.Instance, 
 		return
 	}
 
-	sem := make(chan struct{}, min(len(indices), 4))
-	var wg sync.WaitGroup
-	for _, idx := range indices {
-		if ctx.Err() != nil {
-			results[idx] = failResult(0, ctx.Err().Error())
-			continue
+	utils.ForEachConcurrent(ctx, indices, 4, func(i int) {
+		results[i] = safeMeasure(0, func() (int64, error) {
+			return st.measureTargetViaInstance(ctx, instance, targets[i].URL)
+		})
+	})
+	if ctx.Err() != nil {
+		for _, idx := range indices {
+			if results[idx].Latency == 0 && results[idx].Error == "" {
+				results[idx] = failResult(0, ctx.Err().Error())
+			}
 		}
-		select {
-		case sem <- struct{}{}:
-		case <-ctx.Done():
-			results[idx] = failResult(0, ctx.Err().Error())
-			continue
-		}
-		i := idx
-		wg.Add(1)
-		go func() {
-			defer func() { <-sem; wg.Done() }()
-			results[i] = safeMeasure(0, func() (int64, error) {
-				return st.measureTargetViaInstance(ctx, instance, targets[i].URL)
-			})
-		}()
 	}
-	wg.Wait()
 }
 
 // safeMeasure 执行一次测量并转 Result；xray core 的调用路径可能 panic，统一兜底。
@@ -197,37 +186,21 @@ func (st *SpeedTest) tcpPrescreen(ctx context.Context, nodes []Node, bindIface s
 	}
 	dialer := newDialer(bindIface)
 
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, concurrency)
-	for _, node := range nodes {
-		if ctx.Err() != nil {
-			break
-		}
-		select {
-		case sem <- struct{}{}:
-		case <-ctx.Done():
-			wg.Wait()
-			return
-		}
-		wg.Add(1)
-		go func(n Node) {
-			defer func() { <-sem; wg.Done() }()
-			if err := prescreenNode(ctx, dialer, n, budget); err != nil {
-				if ctx.Err() != nil {
-					return
-				}
-				if onResult != nil {
-					onResult(failResult(n.ID, err.Error()))
-				}
+	utils.ForEachConcurrent(ctx, nodes, concurrency, func(n Node) {
+		if err := prescreenNode(ctx, dialer, n, budget); err != nil {
+			if ctx.Err() != nil {
 				return
 			}
-			select {
-			case passedChan <- n:
-			case <-ctx.Done():
+			if onResult != nil {
+				onResult(failResult(n.ID, err.Error()))
 			}
-		}(node)
-	}
-	wg.Wait()
+			return
+		}
+		select {
+		case passedChan <- n:
+		case <-ctx.Done():
+		}
+	})
 }
 
 func prescreenNode(parent context.Context, dialer *net.Dialer, n Node, budget time.Duration) error {
@@ -254,40 +227,23 @@ func prescreenNode(parent context.Context, dialer *net.Dialer, n Node, budget ti
 }
 
 func (st *SpeedTest) testOutbounds(ctx context.Context, passedChan <-chan Node, bindIface string, onResult func(Result)) {
-	sem := make(chan struct{}, st.cfg.Concurrency())
 	targets := []Target{{URL: st.getTargetURL()}}
 
-	var wg sync.WaitGroup
-	for node := range passedChan {
-		if ctx.Err() != nil {
-			break
+	utils.ForEachChanConcurrent(ctx, passedChan, st.cfg.Concurrency(), func(n Node) {
+		var outbound types.Map
+		if n.BuildOutbound != nil {
+			outbound = n.BuildOutbound()
 		}
-		select {
-		case sem <- struct{}{}:
-		case <-ctx.Done():
-			wg.Wait()
+		res, _ := st.testTargets(ctx, outbound, targets, bindIface)
+		r := res[0]
+		r.NodeID = n.ID
+		if ctx.Err() != nil && r.Error != "" {
 			return
 		}
-		n := node
-		wg.Add(1)
-		go func() {
-			defer func() { <-sem; wg.Done() }()
-			var outbound types.Map
-			if n.BuildOutbound != nil {
-				outbound = n.BuildOutbound()
-			}
-			res, _ := st.testTargets(ctx, outbound, targets, bindIface)
-			r := res[0]
-			r.NodeID = n.ID
-			if ctx.Err() != nil && r.Error != "" {
-				return
-			}
-			if onResult != nil {
-				onResult(r)
-			}
-		}()
-	}
-	wg.Wait()
+		if onResult != nil {
+			onResult(r)
+		}
+	})
 }
 
 func (st *SpeedTest) getTargetURL() string {

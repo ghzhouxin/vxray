@@ -39,11 +39,19 @@ func (n *Node) ToParsed() *types.ParsedNode {
 }
 
 type NodeFilter struct {
-	SubscriptionID  uint
-	Protocol        string
-	Keyword         string
-	LatencyStatuses []string
-	Cursor          string
-	Limit           int
-	ExcludeID       uint
+	SubscriptionID  uint     `json:"subscription_id"`
+	Protocol        string   `json:"protocol"`
+	Keyword         string   `json:"keyword"`
+	LatencyStatuses []string `json:"latency_statuses"`
+	Cursor          string   `json:"-"`
+	Limit           int      `json:"-"`
+	ExcludeID       uint     `json:"-"`
+}
+
+// NodeSummary 按延迟状态统计节点数量。
+type NodeSummary struct {
+	All       int64 `json:"all" gorm:"column:total_count"`
+	Available int64 `json:"available"`
+	Pending   int64 `json:"pending"`
+	Timeout   int64 `json:"timeout"`
 }

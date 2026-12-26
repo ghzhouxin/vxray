@@ -1,5 +1,5 @@
 <template>
-  <div class="console-shell" @click="handleConsoleClick">
+  <div class="console-shell">
     <header class="console-header">
       <div class="brand">
         <svg class="brand-icon" width="30" height="30" viewBox="0 0 30 30" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -45,7 +45,6 @@
           </button>
         </div>
         <button
-          ref="headerLogBtnRef"
           type="button"
           class="header-log-btn"
           :class="{ active: !logStore.collapsed }"
@@ -60,10 +59,10 @@
     </header>
 
     <main class="console-main">
-      <ControlPanel ref="controlPanelRef" />
+      <ControlPanel @locate-active-node="nodeTableRef?.locateActiveNode()" />
 
       <div class="work-pane" :style="{ paddingBottom: logStore.collapsed ? '0px' : `${logStore.height}px` }">
-        <NodeToolbar ref="nodeToolbarRef" />
+        <NodeToolbar />
         <NodeTable
           ref="nodeTableRef"
           @show-detail="openNodeDetail"
@@ -71,10 +70,7 @@
       </div>
     </main>
 
-    <LogPanel
-      ref="logPanelRef"
-      @copy-diagnostic="copyDiagnosticSnapshot"
-    />
+    <LogPanel />
 
     <SubscriptionManagerDialog v-model="subscriptionsVisible" />
 
@@ -105,11 +101,10 @@ import LogPanel from '@/components/console/LogPanel.vue'
 import NodeTable from '@/components/console/NodeTable.vue'
 import NodeToolbar from '@/components/console/NodeToolbar.vue'
 import { useLogStore, useNodeStore, useOperationStore, useRuntimeStore, useSettingsStore, useSubscriptionStore } from '@/stores'
-import { useModalState } from '@/composables'
-import { API_BASE_URL } from '@/constants'
-import { copyText } from '@/utils/clipboard'
+import { useModalState, useRuntimeEvents } from '@/composables'
+import { CONSOLE_SHORTCUTS } from '@/constants'
 import { handleError, setLogJumpHandler } from '@/utils/message'
-import type { AccessLog, Log, Node, NodeLatencyStatus, RuntimeStatus } from '@/types'
+import type { Node, NodeLatencyStatus } from '@/types'
 
 const NodeDetailDialog = defineAsyncComponent(() => import('@/components/console/NodeDetailDialog.vue'))
 const RuntimeDialog = defineAsyncComponent(() => import('@/components/console/RuntimeDialog.vue'))
@@ -125,24 +120,8 @@ const settingsStore = useSettingsStore()
 const subscriptionStore = useSubscriptionStore()
 const operationStore = useOperationStore()
 
-const controlPanelRef = ref()
-const nodeToolbarRef = ref()
 const nodeTableRef = ref()
-const logPanelRef = ref()
-const headerLogBtnRef = ref<HTMLElement>()
-
-function handleConsoleClick(event: MouseEvent) {
-  if (logStore.collapsed) return
-  const target = event.target as HTMLElement | null
-  const safeEls = [
-    controlPanelRef.value?.$el,
-    nodeToolbarRef.value?.$el,
-    nodeTableRef.value?.$el,
-    logPanelRef.value?.$el,
-    headerLogBtnRef.value
-  ].filter((el): el is HTMLElement => Boolean(el))
-  if (target && !safeEls.some(el => el.contains(target))) logStore.collapsed = true
-}
+const { serverOffline } = useRuntimeEvents()
 
 type SummaryFilterKey = 'all' | NodeLatencyStatus
 const activeLatencyFilter = computed<SummaryFilterKey>(() => {
@@ -201,19 +180,26 @@ const onKey = (fn: () => void, disabled?: () => boolean) => (e: KeyboardEvent) =
   fn()
 }
 
-onKeyStroke(matchKey('KeyG'), onKey(toggleLogs))
+const shortcutActions: Record<(typeof CONSOLE_SHORTCUTS)[number]['id'], { fn: () => void; disabled?: () => boolean }> = {
+  logs: { fn: toggleLogs },
+  retest: { fn: operationStore.retestTimeout, disabled: () => operationStore.running },
+  auto: {
+    fn: () => operationStore.autoLoading ? operationStore.cancelAutoWebsiteSpeedTest() : operationStore.runAutoWebsiteSpeedTest(),
+    disabled: () => operationStore.websiteLoading
+  },
+  available: { fn: operationStore.testAvailable, disabled: () => operationStore.running },
+  deleteFailed: { fn: () => nodeStore.removeFailedNodes(), disabled: () => nodeStore.deletingFailed || operationStore.running },
+  refreshSubs: { fn: () => subscriptionStore.refreshSubscriptions(), disabled: () => subscriptionStore.batchUpdating || operationStore.running }
+}
+
+for (const sc of CONSOLE_SHORTCUTS) {
+  const { fn, disabled } = shortcutActions[sc.id]
+  onKeyStroke(matchKey(sc.code), onKey(fn, disabled))
+}
 onKeyStroke('Escape', e => {
   if (hasOpenModal.value || logStore.collapsed || isEditableTarget(e.target)) return
   logStore.collapsed = true
 })
-onKeyStroke(matchKey('KeyT'), onKey(operationStore.retestTimeout, () => operationStore.running))
-onKeyStroke(matchKey('KeyR'), onKey(
-  () => operationStore.autoLoading ? operationStore.cancelAutoWebsiteSpeedTest() : operationStore.runAutoWebsiteSpeedTest(),
-  () => operationStore.websiteLoading
-))
-onKeyStroke(matchKey('KeyV'), onKey(operationStore.testAvailable, () => operationStore.running))
-onKeyStroke(matchKey('KeyD'), onKey(() => nodeStore.removeFailedNodes(), () => nodeStore.deletingFailed || operationStore.running))
-onKeyStroke(matchKey('KeyS'), onKey(() => subscriptionStore.refreshSubscriptions(), () => subscriptionStore.batchUpdating || operationStore.running))
 
 async function loadPageData() {
   await Promise.all([runtimeStore.refreshConsole(), nodeStore.fetchNodes(), settingsStore.fetchConfigView()])
@@ -221,87 +207,12 @@ async function loadPageData() {
 
 function openNodeDetail(node: Node) { selectedNode.value = node; openModal('nodeDetail') }
 
-const serverOffline = ref(false)
-let runtimeEventSource: EventSource | null = null
-
-async function copyDiagnosticSnapshot() {
-  const modeText = !runtimeStore.isRunning
-    ? '已停止'
-    : `${runtimeStore.isTunEnabled ? 'TUN' : '用户态'} / ${runtimeStore.routingMode}`
-  const header = [
-    '### VXRay 诊断快照',
-    `- Xray 版本: ${runtimeStore.xrayVersion || '-'} | 状态: ${modeText} | 端口: HTTP ${runtimeStore.ports.http || '-'} / SOCKS ${runtimeStore.ports.socks || '-'}`,
-    `- 节点统计: 全部 ${nodeStore.summary.all} / 可用 ${nodeStore.summary.available} / 待测 ${nodeStore.summary.pending} / 超时 ${nodeStore.summary.timeout}`
-  ]
-  const body = logStore.view === 'traffic'
-    ? [
-        `- 最近流量路由 (${Math.min(logStore.accessLogs.length, 30)} 条):`,
-        ...logStore.accessLogs.slice(0, 30).map(l => `  - [${l.created_at}] [${l.rejected ? 'REJECT' : l.outbound.toUpperCase()}] [${l.inbound || '-'}] ${l.target}`)
-      ]
-    : [
-        `- 最近日志 (${Math.min(logStore.logs.length, 30)} 条):`,
-        ...logStore.logs.slice(0, 30).map(l => `  - [${l.created_at}] [${l.level}] [${l.tag}] ${l.message}${l.detail ? ` ${l.detail}` : ''}`)
-      ]
-  await copyText([...header, ...body].join('\n'), '已复制诊断快照', '复制诊断快照失败')
-}
-
-function markOnline() {
-  if (!serverOffline.value) return
-  serverOffline.value = false
-  runtimeStore.refreshConsole().catch(() => {})
-}
-
-function connectRuntimeEvents() {
-  if (runtimeEventSource || document.hidden) return
-  const es = new EventSource(`${API_BASE_URL}/events`)
-  es.onopen = markOnline
-  es.onerror = () => {
-    serverOffline.value = true
-  }
-  const onSSE = <T>(event: string, handler: (data: T) => void) => {
-    es.addEventListener(event, ev => {
-      try {
-        const data = JSON.parse((ev as MessageEvent).data) as T
-        markOnline()
-        handler(data)
-      } catch {
-        // ignore malformed SSE payload
-      }
-    })
-  }
-  onSSE<RuntimeStatus>('runtime', data => {
-    runtimeStore.applyRuntime(data)
-    operationStore.syncRuntimeSpeedTest(data.speed_test)
-  })
-  onSSE<Log[]>('logs', logStore.pushLogs)
-  onSSE<AccessLog>('access', logStore.pushAccessLog)
-  runtimeEventSource = es
-}
-
-function disconnectRuntimeEvents() {
-  runtimeEventSource?.close()
-  runtimeEventSource = null
-}
-
-function handleVisibilityChange() {
-  if (document.hidden) {
-    disconnectRuntimeEvents()
-  } else {
-    connectRuntimeEvents()
-    runtimeStore.refreshConsole().catch(() => {})
-  }
-}
-
 onMounted(() => {
   setLogJumpHandler(logStore.openToLatestError)
   loadPageData().catch(e => handleError(e, '加载主页面数据失败'))
-  connectRuntimeEvents()
-  document.addEventListener('visibilitychange', handleVisibilityChange)
 })
 onBeforeUnmount(() => {
   setLogJumpHandler(null)
-  document.removeEventListener('visibilitychange', handleVisibilityChange)
-  disconnectRuntimeEvents()
   operationStore.cleanup()
 })
 </script>

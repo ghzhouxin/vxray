@@ -43,7 +43,6 @@ func (h *handler) deleteSubscription(c *gin.Context) {
 	if h.handleError(c, h.services.Subscription.Delete(id)) {
 		return
 	}
-	h.services.Xray.InvalidateActiveNodeCache()
 	response.SuccessMessage(c, "deleted")
 }
 

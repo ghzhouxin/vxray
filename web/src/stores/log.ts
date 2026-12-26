@@ -152,6 +152,18 @@ export const useLogStore = defineStore('log', () => {
     }
   }
 
+  function prependItems<T>(live: { value: T[] }, buffered: { value: T[] }, items: T[], limit: number) {
+    if (!items.length) return
+    const target = inspectHistory.value ? buffered : live
+    target.value = [...items, ...target.value].slice(0, limit)
+  }
+
+  function flushList<T>(live: { value: T[] }, buffered: { value: T[] }, limit: number) {
+    if (!buffered.value.length) return
+    live.value = [...buffered.value, ...live.value].slice(0, limit)
+    buffered.value = []
+  }
+
   function pushLogs(batch: Log[]) {
     if (!batch.length) return
     if (collapsed.value || isTrafficView.value) {
@@ -160,13 +172,7 @@ export const useLogStore = defineStore('log', () => {
     }
     const known = new Set([...logs.value.map(l => l.id), ...bufferedLogs.value.map(l => l.id)])
     const incoming = batch.filter(l => !known.has(l.id) && matchesLogFilter(l)).reverse()
-    if (!incoming.length) return
-
-    if (inspectHistory.value) {
-      bufferedLogs.value = [...incoming, ...bufferedLogs.value].slice(0, MAX_LOG_ITEMS)
-      return
-    }
-    logs.value = [...incoming, ...logs.value].slice(0, MAX_LOG_ITEMS)
+    prependItems(logs, bufferedLogs, incoming, MAX_LOG_ITEMS)
   }
 
   function pushAccessLog(entry: AccessLog) {
@@ -174,22 +180,14 @@ export const useLogStore = defineStore('log', () => {
     if (rawAccessLogs.value.some(l => l.id === entry.id) || bufferedAccess.value.some(l => l.id === entry.id)) {
       return
     }
-    if (inspectHistory.value) {
-      bufferedAccess.value = [entry, ...bufferedAccess.value].slice(0, MAX_ACCESS_ITEMS)
-      return
-    }
-    rawAccessLogs.value = [entry, ...rawAccessLogs.value].slice(0, MAX_ACCESS_ITEMS)
+    prependItems(rawAccessLogs, bufferedAccess, [entry], MAX_ACCESS_ITEMS)
   }
 
   function flushBufferedLogs() {
     if (isTrafficView.value) {
-      if (bufferedAccess.value.length) {
-        rawAccessLogs.value = [...bufferedAccess.value, ...rawAccessLogs.value].slice(0, MAX_ACCESS_ITEMS)
-        bufferedAccess.value = []
-      }
-    } else if (bufferedLogs.value.length) {
-      logs.value = [...bufferedLogs.value, ...logs.value].slice(0, MAX_LOG_ITEMS)
-      bufferedLogs.value = []
+      flushList(rawAccessLogs, bufferedAccess, MAX_ACCESS_ITEMS)
+    } else {
+      flushList(logs, bufferedLogs, MAX_LOG_ITEMS)
     }
     inspectHistory.value = false
   }

@@ -1,8 +1,9 @@
 import { defineStore } from 'pinia'
-import { ref, reactive, computed } from 'vue'
+import { ref, reactive, computed, watch } from 'vue'
 import { nodeApi } from '@/api'
-import { LATENCY_TIMEOUT, NODE_PAGE_SIZE } from '@/constants'
+import { DEBOUNCE_MS, LATENCY_TIMEOUT, NODE_PAGE_SIZE } from '@/constants'
 import { executeAction } from '@/utils/async'
+import { handleError } from '@/utils/message'
 import { useRuntimeStore } from './runtime'
 import type { ConsoleSnapshot, Node, NodeFilterBase, NodeListQuery, OperationProgress, ProtocolOption } from '@/types'
 
@@ -15,6 +16,7 @@ export const useNodeStore = defineStore('node', () => {
   const deletingFailed = ref(false)
   const nextCursor = ref('')
   let requestSeq = 0
+  let filterFetchTimer: ReturnType<typeof setTimeout> | null = null
 
   const filter = reactive<NodeListQuery>({})
 
@@ -44,9 +46,29 @@ export const useNodeStore = defineStore('node', () => {
     }
   }
 
+  function clearPendingFilterFetch() {
+    if (filterFetchTimer) {
+      clearTimeout(filterFetchTimer)
+      filterFetchTimer = null
+    }
+  }
+
+  watch(
+    [() => filter.keyword, () => filter.protocol, () => filter.subscriptionId, () => filter.latencyStatuses],
+    () => {
+      clearPendingFilterFetch()
+      filterFetchTimer = setTimeout(() => {
+        filterFetchTimer = null
+        fetchNodes().catch(e => handleError(e, '加载节点失败'))
+      }, DEBOUNCE_MS)
+    }
+  )
+
   async function fetchNodes() {
+    clearPendingFilterFetch()
     const seq = ++requestSeq
     loading.value = true
+    loadingMore.value = false
     try {
       const result = await nodeApi.getNodes({ ...activeFilter.value, cursor: '', limit: NODE_PAGE_SIZE })
       if (seq !== requestSeq) return
@@ -119,10 +141,6 @@ export const useNodeStore = defineStore('node', () => {
     )
   }
 
-  async function cancelSpeedTest() {
-    return nodeApi.cancelSpeedTest()
-  }
-
   function applyConsoleSnapshot(snapshot: ConsoleSnapshot) {
     protocols.value = snapshot.protocols
     summary.all = snapshot.node_summary.all
@@ -134,7 +152,7 @@ export const useNodeStore = defineStore('node', () => {
   return {
     nodes, protocols, summary, loading, loadingMore, deletingFailed, hasMore,
     filter, activeFilter, hasActiveFilter,
-    fetchNodes, loadMoreNodes, resetFilter, speedTest, cancelSpeedTest,
+    fetchNodes, loadMoreNodes, resetFilter, speedTest,
     useNode, removeNode, removeFailedNodes,
     applyConsoleSnapshot
   }

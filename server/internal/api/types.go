@@ -8,46 +8,46 @@ import (
 
 // —— 统一运行时状态（GET /api/console 与 SSE event: runtime 共用同一契约） ——
 
-type proxyInfo struct {
+type ProxyInfo struct {
 	Enabled   bool `json:"enabled"`
 	HTTPPort  int  `json:"http_port"`
 	SOCKSPort int  `json:"socks_port"`
 }
 
-type runtimeStatus struct {
+type RuntimeStatus struct {
 	Running     bool                       `json:"running"`
 	TunEnabled  bool                       `json:"tun_enabled"`
 	TunState    string                     `json:"tun_state"`
 	RoutingMode string                     `json:"routing_mode"`
 	XrayVersion string                     `json:"xray_version,omitempty"`
-	Proxy       proxyInfo                  `json:"proxy"`
+	Proxy       ProxyInfo                  `json:"proxy"`
 	CurrentNode *service.NodeInfo          `json:"current_node,omitempty"`
 	SpeedTest   *service.OperationProgress `json:"speed_test,omitempty"`
 }
 
-func buildRuntimeStatus(services *service.Container) runtimeStatus {
+func buildRuntimeStatus(services *service.Container) RuntimeStatus {
 	xraySvc := services.Xray
 	tunState := xraySvc.TunStatus()
-	proxy := proxyInfo{Enabled: services.Proxy.IsEnabled()}
-	if ports, err := xraySvc.XrayPorts(); err == nil && ports != nil {
-		proxy.HTTPPort = ports.HTTPPort
-		proxy.SOCKSPort = ports.SOCKSPort
-	}
-	return runtimeStatus{
+	ports := services.Config.XrayPorts()
+	return RuntimeStatus{
 		Running:     xraySvc.Status(),
 		TunEnabled:  tunState == service.TunEnabled,
 		TunState:    tunState.String(),
-		RoutingMode: xraySvc.RoutingMode(),
+		RoutingMode: services.Config.RoutingMode(),
 		XrayVersion: xraySvc.Version(),
-		Proxy:       proxy,
+		Proxy: ProxyInfo{
+			Enabled:   services.Proxy.IsEnabled(),
+			HTTPPort:  ports.HTTPPort,
+			SOCKSPort: ports.SOCKSPort,
+		},
 		CurrentNode: service.ToNodeInfo(xraySvc.GetActiveNode()),
 		SpeedTest:   services.Node.ActiveSpeedTestProgress(),
 	}
 }
 
-type consoleSnapshot struct {
-	NodeSummary   service.NodeSummary      `json:"node_summary"`
-	Runtime       runtimeStatus            `json:"runtime"`
+type ConsoleSnapshot struct {
+	NodeSummary   model.NodeSummary        `json:"node_summary"`
+	Runtime       RuntimeStatus            `json:"runtime"`
 	Subscriptions []model.Subscription     `json:"subscriptions"`
 	Protocols     []service.ProtocolOption `json:"protocols"`
 }
@@ -64,16 +64,9 @@ type nodeListResponse struct {
 	NextCursor string             `json:"next_cursor"`
 }
 
-type nodeActionFilterRequest struct {
-	SubscriptionID  uint     `json:"subscription_id"`
-	Protocol        string   `json:"protocol"`
-	Keyword         string   `json:"keyword"`
-	LatencyStatuses []string `json:"latency_statuses"`
-}
-
 type nodeSpeedTestRequest struct {
-	IDs    []uint                  `json:"ids"`
-	Filter nodeActionFilterRequest `json:"filter"`
+	IDs    []uint           `json:"ids"`
+	Filter model.NodeFilter `json:"filter"`
 }
 
 type subscriptionRequest struct {
@@ -87,7 +80,6 @@ type subscriptionBatchRequest struct {
 
 type logQueryRequest struct {
 	Level    string `form:"level"`
-	Tags     string `form:"tags"`
 	Keyword  string `form:"keyword"`
 	Limit    int    `form:"limit"`
 	BeforeID uint   `form:"before_id"`

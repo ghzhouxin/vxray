@@ -15,6 +15,7 @@ import type { Node, NodeFilterBase, NodeLatencyStatus, OperationProgress, Operat
 // 3. 网站测速与自动优选。
 export const useOperationStore = defineStore('operation', () => {
   const active = ref<OperationProgress | null>(null)
+  const activeSpeedAction = ref<'retest' | 'available' | null>(null)
   const websiteLoading = ref(false)
   const autoLoading = ref(false)
   const autoCurrent = ref(0)
@@ -27,15 +28,14 @@ export const useOperationStore = defineStore('operation', () => {
     autoLoading.value && autoTotal.value ? `${autoCurrent.value}/${autoTotal.value}` : ''
   )
 
-  function start(operationType: OperationType, message = '') {
+  function start(operationType: OperationType) {
     active.value = {
       type: operationType,
       status: 'running',
       total: 0,
       completed: 0,
       success: 0,
-      failed: 0,
-      message
+      failed: 0
     }
   }
 
@@ -45,6 +45,7 @@ export const useOperationStore = defineStore('operation', () => {
 
   function clear() {
     active.value = null
+    activeSpeedAction.value = null
   }
 
   function syncRuntimeSpeedTest(progress?: OperationProgress) {
@@ -86,13 +87,13 @@ export const useOperationStore = defineStore('operation', () => {
     return runNodeSpeedTest({ filter }, successMessage)
   }
 
-  const retestTimeout = () => runBatchSpeedTest(['pending', 'timeout'], '重测完成')
-  const testAvailable = () => runBatchSpeedTest(['available'], '测速完成')
+  const retestTimeout = () => { activeSpeedAction.value = 'retest'; return runBatchSpeedTest(['pending', 'timeout'], '重测完成') }
+  const testAvailable = () => { activeSpeedAction.value = 'available'; return runBatchSpeedTest(['available'], '测速完成') }
   const testNode = (node: Node) => runNodeSpeedTest({ ids: [node.id] })
 
   async function cancelSpeedTest() {
     try {
-      await useNodeStore().cancelSpeedTest()
+      await nodeApi.cancelSpeedTest()
     } catch (e) {
       handleError(e, '取消测速失败')
     }
@@ -170,7 +171,7 @@ export const useOperationStore = defineStore('operation', () => {
   }
 
   return {
-    active, running, type,
+    active, activeSpeedAction, running, type,
     websiteLoading, autoLoading, autoProgress,
     start, applyProgress, clear, syncRuntimeSpeedTest, cleanup,
     retestTimeout, testAvailable, testNode, cancelSpeedTest,

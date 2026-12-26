@@ -60,7 +60,7 @@ export const useSubscriptionStore = defineStore('subscription', () => {
 
     batchUpdating.value = !ids?.length
     updatingId.value = ids?.[0] || 0
-    operationStore.start('subscription_update', ids?.length ? '更新订阅' : '批量更新订阅')
+    operationStore.start('subscription_update')
 
     try {
       await subscriptionApi.refreshSubscriptions(

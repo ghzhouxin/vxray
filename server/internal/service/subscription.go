@@ -29,7 +29,10 @@ const (
 	mirrorFetchTimeout       = 15 * time.Second
 )
 
-var ErrSubscriptionRefreshRunning = errors.New("subscription_refresh_running")
+var (
+	ErrSubscriptionRefreshRunning = errors.New("subscription_refresh_running")
+	ErrInvalidSubscriptionURL     = errors.New("订阅地址不能为空")
+)
 
 type SubscriptionService struct {
 	parentCtx   context.Context
@@ -49,7 +52,7 @@ func NewSubscriptionService(parentCtx context.Context, db *gorm.DB, logSvc *LogS
 		repo:      repository.NewSubscriptionRepository(db),
 		nodeRepo:  nodeRepo,
 		logger:    logSvc.NewTaggedLogger(constants.TagSubscription),
-		client:    utils.LongRunningHTTPClient(),
+		client:    &http.Client{Timeout: 5 * time.Minute},
 	}
 }
 
@@ -179,34 +182,18 @@ func (s *SubscriptionService) runRefreshJob(ctx context.Context, ids []uint, bus
 
 	progLocked(0, "开始更新订阅", "")
 
-	sem := make(chan struct{}, max(1, min(total, maxRefreshConcurrency)))
-	var wg sync.WaitGroup
-loop:
-	for _, id := range targetIDs {
-		if ctx.Err() != nil {
-			break
+	utils.ForEachConcurrent(ctx, targetIDs, maxRefreshConcurrency, func(subID uint) {
+		err := s.updateNodes(ctx, subID)
+		mu.Lock()
+		defer mu.Unlock()
+		if err != nil {
+			failed++
+			progLocked(subID, "订阅更新失败", err.Error())
+			return
 		}
-		select {
-		case <-ctx.Done():
-			break loop
-		case sem <- struct{}{}:
-		}
-		wg.Add(1)
-		go func(subID uint) {
-			defer func() { <-sem; wg.Done() }()
-			err := s.updateNodes(ctx, subID)
-			mu.Lock()
-			defer mu.Unlock()
-			if err != nil {
-				failed++
-				progLocked(subID, "订阅更新失败", err.Error())
-				return
-			}
-			success++
-			progLocked(subID, "订阅更新成功", "")
-		}(id)
-	}
-	wg.Wait()
+		success++
+		progLocked(subID, "订阅更新成功", "")
+	})
 
 	finalStatus := "success"
 	if failed > 0 && success == 0 {
@@ -304,7 +291,7 @@ func parseSubscriptionURLs(raw string) []string {
 func normalizeSubscriptionURL(raw string) (string, error) {
 	urls := parseSubscriptionURLs(raw)
 	if len(urls) == 0 {
-		return "", fmt.Errorf("订阅地址不能为空")
+		return "", ErrInvalidSubscriptionURL
 	}
 	return strings.Join(urls, "\n"), nil
 }

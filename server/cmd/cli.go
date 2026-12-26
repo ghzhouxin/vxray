@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"v2ray-server/internal/api"
 	"v2ray-server/internal/config"
 	"v2ray-server/internal/service"
 )
@@ -160,21 +161,7 @@ func cliStatus(baseURL string) error {
 	if err != nil {
 		return err
 	}
-	var snap struct {
-		NodeSummary service.NodeSummary `json:"node_summary"`
-		Runtime     struct {
-			Running     bool   `json:"running"`
-			TunEnabled  bool   `json:"tun_enabled"`
-			RoutingMode string `json:"routing_mode"`
-			XrayVersion string `json:"xray_version"`
-			Proxy       struct {
-				Enabled   bool `json:"enabled"`
-				HTTPPort  int  `json:"http_port"`
-				SOCKSPort int  `json:"socks_port"`
-			} `json:"proxy"`
-			CurrentNode *service.NodeInfo `json:"current_node"`
-		} `json:"runtime"`
-	}
+	var snap api.ConsoleSnapshot
 	if err := json.Unmarshal(data, &snap); err != nil {
 		return err
 	}

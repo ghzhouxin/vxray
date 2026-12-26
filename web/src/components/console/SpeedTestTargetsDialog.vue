@@ -114,13 +114,10 @@ async function handleDelete(idx: number) {
 }
 
 async function persistTargets(next: SpeedTestTarget[]): Promise<boolean> {
-  const previous = [...targets.value]
-  settingsStore.updateWebsiteTargets(next)
   try {
-    await settingsStore.saveUserSettings()
+    await settingsStore.patchSettings(s => { s.speedtest.website_targets = next })
     return true
   } catch (e) {
-    settingsStore.updateWebsiteTargets(previous)
     handleError(e, '保存失败')
     return false
   }

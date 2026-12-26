@@ -112,7 +112,7 @@ func (s *XrayService) fallbackToUserLocked() error {
 	defer s.tunState.Store(int32(TunDisabled))
 
 	s.relay.Stop()
-	if s.root != nil && s.root.Running() {
+	if s.root.Running() {
 		if err := s.root.Stop(); err != nil {
 			s.tunLog.Error("回退停止 root xray 失败", map[string]any{"error": err.Error()})
 		}
@@ -144,10 +144,8 @@ func (s *XrayService) handleRootCrash() {
 
 func (s *XrayService) shutdownTunLocked() {
 	s.relay.Stop()
-	if s.root != nil {
-		if err := s.root.Stop(); err != nil {
-			s.tunLog.Error("关闭 TUN root xray 失败", map[string]any{"error": err.Error()})
-		}
+	if err := s.root.Stop(); err != nil {
+		s.tunLog.Error("关闭 TUN root xray 失败", map[string]any{"error": err.Error()})
 	}
 	s.tunState.Store(int32(TunDisabled))
 }

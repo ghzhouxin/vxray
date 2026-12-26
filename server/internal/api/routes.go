@@ -42,6 +42,7 @@ func SetupRoutes(r *gin.Engine, services *service.Container) {
 			xray.POST("/runtime/stop", h.stopXray)
 			xray.GET("/config", h.getXrayConfig)
 			xray.GET("/config/default", h.getDefaultXrayConfig)
+			xray.GET("/config/runtime", h.getRuntimeXrayConfig)
 			xray.PUT("/config", h.saveXrayConfig)
 			xray.PUT("/routing-mode", h.setRoutingMode)
 			xray.POST("/speedtest/websites", h.speedTestWebsites)

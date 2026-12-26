@@ -10,8 +10,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
-	"v2ray-server/pkg/process"
 )
 
 const (
@@ -39,7 +37,7 @@ type Manager struct {
 	opts       Options
 	opMu       sync.Mutex
 	mu         sync.Mutex
-	proc       *process.Process
+	proc       *childProcess
 	rootPID    int    // root 模式本轮捕获的真实 xray pid（受 mu 保护，供 Running() 查询）
 	configPath string // 启动时记录的 config 路径，停止时按此 rediscover 真实 xray
 	onCrash    func()
@@ -78,7 +76,7 @@ func (m *Manager) startLocked(configPath string) error {
 		env = append(env, "XRAY_LOCATION_ASSET="+m.opts.AssetDir)
 	}
 
-	var onLine process.LogCallback
+	var onLine lineCallback
 	if m.opts.OnLog != nil {
 		cb := m.opts.OnLog
 		onLine = func(line string) {
@@ -87,7 +85,7 @@ func (m *Manager) startLocked(configPath string) error {
 		}
 	}
 
-	proc := process.New(process.Options{
+	proc := newChildProcess(processOptions{
 		Binary:  bin,
 		Args:    args,
 		Env:     env,
@@ -135,7 +133,7 @@ func (m *Manager) startLocked(configPath string) error {
 	return nil
 }
 
-func (m *Manager) currentProc() *process.Process {
+func (m *Manager) currentProc() *childProcess {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.proc
@@ -153,7 +151,7 @@ func (m *Manager) command(configPath string) (string, []string, error) {
 }
 
 // awaitStartup 启动稳定期：进程提前退出视为失败，socks 端口可连视为就绪，超时放宽。
-func (m *Manager) awaitStartup(proc *process.Process, configPath string) error {
+func (m *Manager) awaitStartup(proc *childProcess, configPath string) error {
 	port := socksPortOf(configPath)
 	// 两个终止条件合并进一次轮询：进程已退出或端口已就绪都立即结束等待；超时后按进程
 	// 是否存活判定（存活即视为就绪——部分配置没有 socks inbound 可探测）。
@@ -179,7 +177,7 @@ func lastLines(lines []string, n int) string {
 // monitor 监听真实进程退出：root 模式轮询本轮捕获的真实 xray pid（sudo 前端退出不等于
 // 真实 xray 停止，未捕获到 pid 时退化为等 sudo 前端退出），user 模式直接等直系子进程
 // 退出；随后收尾并触发 onCrash。
-func (m *Manager) monitor(proc *process.Process, rootPID int) {
+func (m *Manager) monitor(proc *childProcess, rootPID int) {
 	if m.opts.AsRoot && rootPID > 0 {
 		for rootAlive(rootPID) {
 			time.Sleep(500 * time.Millisecond)
@@ -192,7 +190,7 @@ func (m *Manager) monitor(proc *process.Process, rootPID int) {
 
 // finish 进程退出收尾：清理 pidFile，意外退出（非主动停止）时触发 onCrash。
 // 代际校验（m.proc == proc）防止 Restart 后旧 monitor 把新进程误判为崩溃。
-func (m *Manager) finish(proc *process.Process) {
+func (m *Manager) finish(proc *childProcess) {
 	m.removePidFileIf(proc.PID())
 	m.mu.Lock()
 	cb := m.onCrash
@@ -209,7 +207,7 @@ func (m *Manager) Stop() error {
 	return m.stopLocked()
 }
 
-func (m *Manager) clearProc(proc *process.Process) {
+func (m *Manager) clearProc(proc *childProcess) {
 	m.mu.Lock()
 	if m.proc == proc {
 		m.proc = nil

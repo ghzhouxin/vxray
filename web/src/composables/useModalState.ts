@@ -1,10 +1,10 @@
 import { computed, ref } from 'vue'
 
-export type ModalName = '' | 'subscriptions' | 'settings' | 'xrayConfig' | 'runtime' | 'nodeDetail' | 'speedTestTargets'
+type ModalName = '' | 'subscriptions' | 'settings' | 'xrayConfig' | 'runtime' | 'nodeDetail' | 'speedTestTargets'
 
 const activeModal = ref<ModalName>('')
 
-export const hasOpenModal = computed(() => activeModal.value !== '')
+const hasOpenModal = computed(() => activeModal.value !== '')
 
 export function openModal(name: ModalName) {
   activeModal.value = name

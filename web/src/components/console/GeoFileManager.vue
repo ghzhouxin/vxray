@@ -29,7 +29,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Download } from '@element-plus/icons-vue'
 import { geoApi } from '@/api'
 import { ICON_BUTTON_SIZE_LG } from '@/constants'
@@ -38,6 +38,8 @@ import { handleError } from '@/utils/message'
 import { formatFileSize, formatTime } from '@/utils/formatters'
 import type { GeoStatus } from '@/types'
 import IconButton from '@/components/IconButton.vue'
+
+const props = defineProps<{ visible?: boolean }>()
 
 const geoStatus = ref<GeoStatus>({ geoip_exists: false, geosite_exists: false, geoip_size: 0, geosite_size: 0, geoip_modified: '', geosite_modified: '' })
 const loading = ref(false)
@@ -62,9 +64,9 @@ async function handleDownload() {
   })
 }
 
-onMounted(() => {
-  fetchStatus().catch(e => handleError(e, '加载 Geo 状态失败'))
-})
+watch(() => props.visible, visible => {
+  if (visible) fetchStatus().catch(e => handleError(e, '加载 Geo 状态失败'))
+}, { immediate: true })
 </script>
 
 <style scoped>
@@ -73,9 +75,9 @@ onMounted(() => {
 .geo-grid { display: flex; flex-direction: column; gap: var(--spacing-sm); }
 .geo-row { display: grid; grid-template-columns: 1fr 60px 1fr; align-items: center; gap: var(--spacing-sm); height: var(--row-height-xxs); }
 .geo-name-group { display: flex; align-items: center; gap: var(--spacing-xs); }
-.geo-name { font-size: var(--font-sm); color: var(--text-tertiary); flex: 1; min-width: 0; }
-.geo-status-dot { width: var(--spacing-xs); height: var(--spacing-xs); border-radius: 50%; background: var(--danger); flex-shrink: 0; cursor: pointer; }
+.geo-name { font-family: var(--mono); font-size: var(--font-xs); color: var(--text-secondary); flex: 1; min-width: 0; }
+.geo-status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--danger); flex-shrink: 0; cursor: pointer; }
 .geo-status-dot.exists { background: var(--success); }
-.geo-size { font-size: var(--font-xs); color: var(--text-tertiary); text-align: right; }
-.geo-time { font-size: var(--font-xs); color: var(--text-tertiary); text-align: right; }
+.geo-size { font-family: var(--mono); font-size: var(--font-xs); color: var(--text-tertiary); text-align: right; font-variant-numeric: tabular-nums; }
+.geo-time { font-family: var(--mono); font-size: var(--font-xs); color: var(--text-tertiary); text-align: right; font-variant-numeric: tabular-nums; }
 </style>

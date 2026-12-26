@@ -89,7 +89,7 @@ onClickOutside(rootRef, () => { open.value = false })
 
 .select-trigger:hover,
 .select-trigger.open {
-  border-color: var(--primary);
+  border-color: var(--border-active);
   background: var(--bg-hover);
   color: var(--text-primary);
 }
@@ -120,7 +120,7 @@ onClickOutside(rootRef, () => { open.value = false })
   background: var(--bg-panel);
   border: 1px solid var(--border-soft);
   border-radius: var(--radius-lg);
-  box-shadow: none;
+  box-shadow: var(--shadow-sm);
 }
 
 .select-option {
@@ -139,9 +139,14 @@ onClickOutside(rootRef, () => { open.value = false })
   align-items: center;
 }
 
-.select-option:hover,
-.select-option.active {
+.select-option:hover {
   color: var(--text-primary);
   background: var(--bg-hover);
+}
+
+.select-option.active {
+  color: var(--primary);
+  background: var(--primary-light);
+  font-weight: var(--weight-bold);
 }
 </style>

@@ -1,11 +1,9 @@
 <template>
   <AppDialog :model-value="modelValue" title="运行信息" @update:model-value="emit('update:modelValue', $event)">
     <div class="detail-grid">
-      <div><span>面板地址</span>{{ serverOrigin }}</div>
-      <div><span>Xray 版本</span>{{ runtimeStore.xrayVersion || '-' }}</div>
+      <div><span>Xray 版本</span><span class="mono-val">{{ runtimeStore.xrayVersion || '-' }}</span></div>
       <div><span>运行模式</span>{{ runtimeModeText }}</div>
-      <div><span>HTTP 入站</span>{{ runtimeStore.ports.http ? `127.0.0.1:${runtimeStore.ports.http}` : '-' }}</div>
-      <div><span>SOCKS 入站</span>{{ runtimeStore.ports.socks ? `127.0.0.1:${runtimeStore.ports.socks}` : '-' }}</div>
+      <div><span>本地代理</span><span class="mono-val">{{ localProxyText }}</span></div>
       <div>
         <span>TUN 环境</span>
         <span :class="runtimeStore.tunPreflight?.ready ? 'status-ok' : 'status-warn'">
@@ -23,15 +21,21 @@
           >{{ egressText }}</span>
           <span v-else class="egress-muted">{{ egressLoading ? '探测中...' : '未探测' }}</span>
           <button type="button" class="vx-mini-btn" :disabled="egressLoading" @click="probeEgress">
-            {{ egressLoading ? '...' : '探测' }}
+            {{ egressLoading ? '...' : (egress ? '重新探测' : '探测') }}
           </button>
         </span>
       </div>
-      <div><span>工作目录</span>{{ systemMeta.home || '-' }}</div>
-      <div><span>Xray 程序</span>{{ systemMeta.xray.binary || '-' }}</div>
-      <div><span>Xray 配置</span>{{ systemMeta.paths.xray_config_path || '-' }}</div>
-      <div><span>Geo 目录</span>{{ systemMeta.paths.geo_dir || '-' }}</div>
     </div>
+
+    <details class="paths-details">
+      <summary>环境路径</summary>
+      <div class="detail-grid paths-grid">
+        <div><span>工作目录</span><span class="mono-val">{{ systemMeta.home || '-' }}</span></div>
+        <div><span>Xray 程序</span><span class="mono-val">{{ systemMeta.xray.binary || '-' }}</span></div>
+        <div><span>Xray 配置</span><span class="mono-val">{{ systemMeta.paths.xray_config_path || '-' }}</span></div>
+        <div><span>Geo 目录</span><span class="mono-val">{{ systemMeta.paths.geo_dir || '-' }}</span></div>
+      </div>
+    </details>
 
     <div v-if="runtimeStore.tunPreflight?.setup_hint" class="hint-box">
       <div class="hint-header">
@@ -39,6 +43,16 @@
         <button type="button" class="vx-mini-btn" @click="copyText(runtimeStore.tunPreflight.setup_hint, '已复制 sudo 配置命令')">复制</button>
       </div>
       <code>{{ runtimeStore.tunPreflight.setup_hint }}</code>
+    </div>
+
+    <div class="shortcut-section">
+      <div class="shortcut-title">快捷键</div>
+      <div class="shortcut-grid">
+        <div v-for="item in shortcuts" :key="item.key" class="shortcut-item">
+          <span>{{ item.label }}</span>
+          <kbd>{{ item.key }}</kbd>
+        </div>
+      </div>
     </div>
 
     <div class="quick-copy">
@@ -51,9 +65,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { xrayApi } from '@/api'
+import { CONSOLE_SHORTCUTS } from '@/constants'
 import { useRuntimeStore, useSettingsStore } from '@/stores'
-import { executeAction } from '@/utils/async'
 import { copyText } from '@/utils/clipboard'
+import { handleError } from '@/utils/message'
 import type { EgressInfo } from '@/types'
 import AppDialog from '@/components/AppDialog.vue'
 
@@ -66,6 +81,7 @@ const systemMeta = computed(() => settingsStore.systemMeta)
 
 const egress = ref<EgressInfo | null>(null)
 const egressLoading = ref(false)
+let probeSeq = 0
 
 const egressText = computed(() => {
   if (!egress.value) return ''
@@ -75,18 +91,41 @@ const egressText = computed(() => {
 })
 
 async function probeEgress() {
-  await executeAction(
-    async () => { egress.value = await xrayApi.getEgress() },
-    { loading: egressLoading, errorMsg: '探测出口 IP 失败' }
-  )
+  const seq = ++probeSeq
+  egressLoading.value = true
+  try {
+    const info = await xrayApi.getEgress()
+    if (seq === probeSeq && props.modelValue) egress.value = info
+  } catch (e) {
+    if (seq === probeSeq && props.modelValue) handleError(e, '探测出口 IP 失败')
+  } finally {
+    if (seq === probeSeq) egressLoading.value = false
+  }
 }
 
-watch(() => props.modelValue, open => {
-  if (!open) egress.value = null
-})
+const shortcuts = CONSOLE_SHORTCUTS
 
-const serverOrigin = computed(() => `${systemMeta.value.server.host}:${systemMeta.value.server.port || '-'}`)
+watch(() => props.modelValue, open => {
+  if (!open) {
+    probeSeq++
+    egress.value = null
+    egressLoading.value = false
+    return
+  }
+  runtimeStore.fetchTunPreflight().catch(() => {})
+  if (runtimeStore.isRunning && !egress.value) {
+    probeEgress()
+  }
+}, { immediate: true })
+
 const clashSubUrl = computed(() => `http://${systemMeta.value.server.host}:${systemMeta.value.server.port || 11888}/api/clash`)
+
+const localProxyText = computed(() => {
+  const parts: string[] = []
+  if (runtimeStore.ports.http) parts.push(`HTTP :${runtimeStore.ports.http}`)
+  if (runtimeStore.ports.socks) parts.push(`SOCKS :${runtimeStore.ports.socks}`)
+  return parts.join(' · ') || '-'
+})
 
 const runtimeModeText = computed(() => {
   if (!runtimeStore.isRunning) return '已停止'
@@ -110,6 +149,26 @@ const shellProxyCmd = computed(() => {
 <style scoped>
 .status-ok { color: var(--success); }
 .status-warn { color: var(--warning); }
+
+.paths-details {
+  margin-top: var(--spacing-sm);
+}
+
+.paths-details summary {
+  color: var(--text-tertiary);
+  font-size: var(--font-xs);
+  cursor: pointer;
+  user-select: none;
+  padding: var(--spacing-xs) 0;
+}
+
+.paths-details summary:hover {
+  color: var(--text-secondary);
+}
+
+.paths-grid {
+  margin-top: var(--spacing-xs);
+}
 
 .egress-val {
   display: inline-flex;
@@ -149,6 +208,46 @@ const shellProxyCmd = computed(() => {
   font-size: var(--font-xs);
   word-break: break-all;
   color: var(--text-primary);
+}
+
+.shortcut-section {
+  margin-top: var(--spacing-md);
+  padding-top: var(--spacing-md);
+  border-top: 1px solid var(--border-soft);
+}
+
+.shortcut-title {
+  margin-bottom: var(--spacing-sm);
+  color: var(--text-tertiary);
+  font-size: var(--font-xs);
+}
+
+.shortcut-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.shortcut-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 5px 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  color: var(--text-secondary);
+  font-size: var(--font-xs);
+}
+
+.shortcut-item kbd {
+  padding: 1px 5px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-xs);
+  background: var(--bg-panel);
+  color: var(--primary);
+  font-family: var(--mono);
+  font-size: 11px;
 }
 
 .quick-copy {

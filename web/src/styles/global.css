@@ -244,25 +244,40 @@ body,
   background: var(--bg-panel) !important;
   border: 1px solid var(--border-soft);
   border-radius: var(--radius-lg) !important;
-  box-shadow: none !important;
+  box-shadow: var(--shadow-md) !important;
+  padding: 0 !important;
+  overflow: hidden;
   min-width: 480px;
   max-width: 90vw;
   max-height: 90vh;
 }
 
 .el-dialog__header {
-  height: var(--row-height) !important;
+  height: 44px !important;
+  padding: 0 var(--spacing-lg) !important;
+  margin-right: 0 !important;
+  display: flex;
+  align-items: center;
   border-bottom: 1px solid var(--border-soft);
+}
+
+.el-dialog__headerbtn {
+  width: 44px !important;
+  height: 44px !important;
+  top: 0 !important;
+  right: 0 !important;
 }
 
 .el-dialog__title {
   font-size: var(--font-md) !important;
+  font-weight: var(--weight-bold);
+  color: var(--text-primary) !important;
 }
 
 .el-dialog__body {
   color: var(--text-secondary);
-  padding: var(--spacing-md) !important;
-  max-height: calc(90vh - var(--row-height) - var(--row-height-sm));
+  padding: var(--spacing-md) var(--spacing-lg) !important;
+  max-height: calc(90vh - 44px - 52px);
   overflow-y: auto;
   overflow-x: hidden;
   overflow-wrap: anywhere;
@@ -270,11 +285,78 @@ body,
 
 .el-dialog__footer {
   margin-right: 0 !important;
-  padding: var(--spacing-sm) var(--spacing-md) !important;
+  padding: var(--spacing-sm) var(--spacing-lg) !important;
   border-top: 1px solid var(--border-soft);
   display: flex;
   justify-content: flex-end;
   gap: var(--spacing-sm);
+}
+
+/* 全高编辑器弹窗（如 Xray 配置） */
+.vx-dialog-full.el-dialog {
+  height: 90vh;
+  margin: auto !important;
+  display: flex;
+  flex-direction: column;
+}
+
+.vx-dialog-full .el-dialog__header {
+  flex-shrink: 0;
+}
+
+.vx-dialog-full .el-dialog__body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  max-height: none;
+  min-height: 360px;
+}
+
+/* ── MessageBox ── */
+
+.el-message-box {
+  background: var(--bg-panel) !important;
+  border: 1px solid var(--border-soft) !important;
+  border-radius: var(--radius-lg) !important;
+  box-shadow: var(--shadow-md) !important;
+  padding: var(--spacing-md) !important;
+}
+
+.el-message-box__title {
+  color: var(--text-primary) !important;
+  font-size: var(--font-md) !important;
+  font-weight: var(--weight-bold) !important;
+}
+
+.el-message-box__message {
+  color: var(--text-secondary) !important;
+  font-size: var(--font-sm) !important;
+}
+
+.el-message-box__btns .el-button {
+  background: var(--surface);
+  border-color: var(--border-soft);
+  color: var(--text-secondary);
+  border-radius: var(--radius-sm);
+}
+
+.el-message-box__btns .el-button:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-active);
+  color: var(--text-primary);
+}
+
+.el-message-box__btns .el-button--primary {
+  background: var(--primary-light);
+  border-color: var(--border-active);
+  color: var(--primary);
+}
+
+.el-message-box__btns .el-button--primary:hover {
+  background: rgba(127, 184, 255, 0.16);
+  border-color: var(--primary);
+  color: var(--primary);
 }
 
 /* ── Message ── */
@@ -321,8 +403,7 @@ body,
 
 /* ── Popper & Tooltip ── */
 
-.el-popper,
-.el-tooltip__popper {
+.el-popper {
   background: var(--bg-panel) !important;
   border: 1px solid var(--border-soft) !important;
   color: var(--text-primary) !important;
@@ -334,11 +415,6 @@ body,
 .el-popper .el-popper__arrow::before {
   border-color: var(--border-soft) !important;
   background: var(--bg-panel) !important;
-}
-
-.el-popper.is-light {
-  background: var(--bg-panel) !important;
-  border-color: var(--border-soft) !important;
 }
 
 /* ── Form ── */
@@ -398,6 +474,12 @@ body,
   border: 1px solid var(--border-soft);
   border-radius: var(--radius-lg);
   background: var(--surface);
+  transition: border-color var(--el-transition-duration), background var(--el-transition-duration);
+}
+
+.manager .card:not(.expanded):hover {
+  border-color: var(--border-color);
+  background: var(--bg-hover);
 }
 
 .manager .card.expanded {
@@ -423,11 +505,16 @@ body,
   display: flex;
   align-items: center;
   gap: var(--spacing-sm);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .manager .card-meta {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   gap: var(--spacing-sm);
   color: var(--text-tertiary);
   font-size: var(--font-xs);
@@ -463,10 +550,12 @@ body,
 
 .detail-grid > div {
   display: grid;
-  grid-template-columns: 120px minmax(0, 1fr);
+  grid-template-columns: 112px minmax(0, 1fr);
+  align-items: center;
   gap: var(--spacing-md);
   min-width: 0;
-  padding: var(--spacing-xs);
+  padding: 5px var(--spacing-xs);
+  color: var(--text-primary);
   border-bottom: 1px solid var(--border-soft);
 }
 
@@ -474,8 +563,13 @@ body,
   border-bottom: none;
 }
 
-.detail-grid span {
+.detail-grid > div > span:first-child {
   color: var(--text-tertiary);
+}
+
+.detail-grid .mono-val {
+  font-family: var(--mono);
+  font-size: var(--font-xs);
 }
 
 .vx-toast-content {
@@ -509,15 +603,91 @@ body,
   font-size: var(--font-xs);
   line-height: 1.4;
   cursor: pointer;
-  transition: border-color var(--el-transition-duration), color var(--el-transition-duration);
+  transition: border-color var(--el-transition-duration), color var(--el-transition-duration), background var(--el-transition-duration);
 }
 
-.vx-mini-btn:hover {
+.vx-mini-btn:hover:not(:disabled) {
   color: var(--primary);
   border-color: var(--border-active);
+  background: var(--primary-light);
 }
 
-.vx-mini-btn.danger:hover {
+.vx-mini-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.vx-mini-btn.danger {
+  border-color: rgba(238, 122, 131, 0.3);
+  background: var(--danger-light);
+  color: var(--danger);
+}
+
+.vx-mini-btn.danger:hover:not(:disabled) {
   color: var(--danger);
   border-color: var(--danger);
+  background: rgba(238, 122, 131, 0.16);
+}
+
+/* ── Shared Segmented Control（路由模式 / Xray 配置 Tab）── */
+
+.vx-segmented {
+  display: inline-flex;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+}
+
+.vx-segmented-btn {
+  height: 24px;
+  padding: 0 10px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--font-xs);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  transition: background var(--el-transition-duration), color var(--el-transition-duration);
+}
+
+.vx-segmented-btn:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.vx-segmented-btn.active {
+  background: var(--primary-light);
+  color: var(--primary);
+  font-weight: var(--weight-bold);
+}
+
+.vx-segmented-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* ── Shared Search Clear Button（节点搜索 / 日志搜索）── */
+
+.vx-search-clear {
+  position: absolute;
+  top: 50%;
+  right: 5px;
+  transform: translateY(-50%);
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-tertiary);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.vx-search-clear:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
 }

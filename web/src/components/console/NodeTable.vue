@@ -25,7 +25,7 @@
           v-for="row in visibleRows"
           :key="row.id"
           class="node-row"
-          :class="{ active: isCurrentRunning(row), selected: isSelectedStopped(row) }"
+          :class="{ active: isCurrentRunning(row), selected: isSelectedStopped(row), flash: flashingId === row.id }"
           @click="nodeStore.useNode(row, () => operationStore.runWebsiteSpeedTest({ silent: true }))"
         >
           <td :title="row.name">
@@ -61,7 +61,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import { Aim, Delete, InfoFilled } from '@element-plus/icons-vue'
 import IconButton from '@/components/IconButton.vue'
@@ -82,6 +82,8 @@ const emit = defineEmits<{
 }>()
 
 const shellRef = ref<HTMLElement>()
+const flashingId = ref<number | null>(null)
+let flashTimer: ReturnType<typeof setTimeout> | null = null
 const rowHeight = NODE_ROW_HEIGHT // 必须匹配 CSS --row-height-lg
 const overscan = NODE_OVERSCAN
 const scrollTop = ref(0)
@@ -123,6 +125,36 @@ function handleScroll(event: Event) {
     nodeStore.loadMoreNodes().catch(e => handleError(e, '加载更多节点失败'))
   }
 }
+
+async function locateActiveNode() {
+  const activeId = runtimeStore.currentNode?.id
+  if (!activeId) return
+
+  let idx = nodeStore.nodes.findIndex(n => n.id === activeId)
+  if (idx === -1 && nodeStore.hasActiveFilter) {
+    nodeStore.resetFilter()
+    await nodeStore.fetchNodes().catch(e => handleError(e, '加载节点失败'))
+    idx = nodeStore.nodes.findIndex(n => n.id === activeId)
+  }
+  if (idx === -1) return
+
+  await nextTick()
+  if (shellRef.value) {
+    const targetTop = Math.max(0, idx * rowHeight - Math.floor((viewportHeight.value - rowHeight) / 2))
+    shellRef.value.scrollTo({ top: targetTop, behavior: 'smooth' })
+  }
+  if (flashTimer) clearTimeout(flashTimer)
+  flashingId.value = null
+  await nextTick()
+  flashingId.value = activeId
+  flashTimer = setTimeout(() => { flashingId.value = null }, 1100)
+}
+
+onBeforeUnmount(() => {
+  if (flashTimer) clearTimeout(flashTimer)
+})
+
+defineExpose({ locateActiveNode })
 </script>
 
 <style scoped>
@@ -184,6 +216,12 @@ function handleScroll(event: Event) {
 .node-row.active { box-shadow: inset 2px 0 0 var(--primary); }
 .node-row.selected td { background: rgba(152, 166, 179, 0.04); }
 .node-row.selected { box-shadow: inset 2px 0 0 var(--text-tertiary); }
+.node-row.flash td { animation: row-flash 1.1s ease; }
+
+@keyframes row-flash {
+  0%, 100% { background: var(--bg-active); }
+  40% { background: rgba(127, 184, 255, 0.2); }
+}
 
 .spacer-row td {
   padding: 0 !important;
@@ -208,6 +246,7 @@ function handleScroll(event: Event) {
 .node-transport,
 .node-latency {
   font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
 }
 
 .node-endpoint,
@@ -229,6 +268,14 @@ function handleScroll(event: Event) {
 .row-action {
   margin-left: var(--spacing-sm);
   vertical-align: middle;
+  opacity: 0.45;
+  transition: opacity var(--el-transition-duration), background var(--el-transition-duration);
+}
+
+.node-row:hover .row-action,
+.node-row.active .row-action,
+.node-row:focus-within .row-action {
+  opacity: 1;
 }
 
 .row-action:first-child { margin-left: 0; }

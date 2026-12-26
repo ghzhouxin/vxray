@@ -71,7 +71,7 @@ func (h *handler) setRoutingMode(c *gin.Context) {
 	if h.handleError(c, h.services.Xray.SetRoutingMode(req.Mode)) {
 		return
 	}
-	response.Success(c, gin.H{"routing_mode": h.services.Xray.RoutingMode()})
+	response.Success(c, gin.H{"routing_mode": h.services.Config.RoutingMode()})
 }
 
 func (h *handler) startXray(c *gin.Context) {
@@ -89,7 +89,7 @@ func (h *handler) stopXray(c *gin.Context) {
 }
 
 func (h *handler) getXrayConfig(c *gin.Context) {
-	content, err := h.services.Xray.GetConfig()
+	content, err := h.services.Config.XrayConfigContent()
 	if h.handleError(c, err) {
 		return
 	}
@@ -97,11 +97,19 @@ func (h *handler) getXrayConfig(c *gin.Context) {
 }
 
 func (h *handler) getDefaultXrayConfig(c *gin.Context) {
-	content, err := h.services.Xray.GetDefaultConfig()
+	content, err := h.services.Config.DefaultXrayConfigContent()
 	if h.handleError(c, err) {
 		return
 	}
 	response.Success(c, gin.H{"content": content})
+}
+
+func (h *handler) getRuntimeXrayConfig(c *gin.Context) {
+	content, file, err := h.services.Xray.GetRuntimeConfig()
+	if h.handleError(c, err) {
+		return
+	}
+	response.Success(c, gin.H{"content": content, "file": file})
 }
 
 func (h *handler) saveXrayConfig(c *gin.Context) {

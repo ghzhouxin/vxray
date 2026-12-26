@@ -1,32 +1,42 @@
 <template>
   <aside class="control-pane">
-    <button
-      type="button"
-      class="power-card"
-      :class="{ running: runtimeStore.isRunning }"
-      :disabled="runtimeStore.powerLoading"
-      :title="runtimeStore.isRunning ? '点击停止 Xray' : '点击启动 Xray'"
-      @click="runtimeStore.togglePower()"
-    >
-      <div class="power-left">
+    <div class="power-wrap" :class="{ running: runtimeStore.isRunning }">
+      <button
+        type="button"
+        class="power-card"
+        :disabled="runtimeStore.powerLoading"
+        :title="runtimeStore.isRunning ? '点击停止 Xray' : '点击启动 Xray'"
+        @click="runtimeStore.togglePower()"
+      >
         <span class="power-orb">
           <el-icon>
             <VideoPause v-if="runtimeStore.isRunning" />
             <VideoPlay v-else />
           </el-icon>
         </span>
-        <div class="power-meta">
-          <span class="power-status">{{ runtimeStore.isRunning ? 'Xray 运行中' : 'Xray 已停止' }}</span>
-          <span class="power-sub">{{ powerSubtitle }}</span>
-        </div>
-      </div>
-      <span class="power-pill">{{ runtimeStore.isRunning ? 'ON' : 'OFF' }}</span>
-    </button>
+        <span class="power-status">{{ runtimeStore.isRunning ? 'Xray 运行中' : 'Xray 已停止' }}</span>
+      </button>
+      <button
+        v-if="runtimeStore.currentNode"
+        type="button"
+        class="active-node-anchor"
+        :title="`当前节点：${runtimeStore.currentNode.name}（点击在列表中定位）`"
+        @click="emit('locate-active-node')"
+      >
+        <span class="anchor-name">
+          <i class="anchor-dot" :class="{ running: runtimeStore.isRunning }" />
+          <span class="anchor-text">{{ runtimeStore.currentNode.name }}</span>
+        </span>
+        <span class="anchor-ms" :class="getLatencyClass(runtimeStore.currentNode.latency)">
+          {{ formatLatency(runtimeStore.currentNode.latency) }}
+        </span>
+      </button>
+    </div>
 
     <section class="control-group">
       <div class="group-label">
         <span>流量接管</span>
-        <span class="group-hint">{{ takeoverHint }}</span>
+        <span v-if="runtimeStore.isTunTransitioning" class="group-hint">切换中...</span>
       </div>
       <div class="takeover-row">
         <button
@@ -54,12 +64,12 @@
       <div class="group-label route-label">
         <span>路由模式</span>
       </div>
-      <div class="routing-row">
+      <div class="vx-segmented routing-row">
         <button
           v-for="item in routingModes"
           :key="item.value"
           type="button"
-          class="routing-btn"
+          class="vx-segmented-btn"
           :class="{ active: runtimeStore.routingMode === item.value }"
           :disabled="runtimeStore.routingLoading || runtimeStore.isTunTransitioning"
           @click="runtimeStore.changeRoutingMode(item.value)"
@@ -136,7 +146,7 @@
         <el-icon><Setting /></el-icon>
         <span>系统设置</span>
       </button>
-      <button type="button" class="util-btn" @click="runtimeStore.openRuntimeModal()">
+      <button type="button" class="util-btn" @click="openModal('runtime')">
         <el-icon><InfoFilled /></el-icon>
         <span>运行信息</span>
       </button>
@@ -155,6 +165,8 @@ import type { RoutingMode } from '@/types'
 import AppIcon from '@/components/AppIcon.vue'
 import IconButton from '@/components/IconButton.vue'
 
+const emit = defineEmits<{ 'locate-active-node': [] }>()
+
 const routingModes = (Object.keys(ROUTING_LABELS) as RoutingMode[]).map(value => ({
   value,
   label: ROUTING_LABELS[value]
@@ -163,19 +175,6 @@ const routingModes = (Object.keys(ROUTING_LABELS) as RoutingMode[]).map(value =>
 const runtimeStore = useRuntimeStore()
 const settingsStore = useSettingsStore()
 const operationStore = useOperationStore()
-
-const takeoverHint = computed(() => {
-  if (runtimeStore.isTunTransitioning) return '切换中...'
-  if (runtimeStore.isTunEnabled) return 'root TUN'
-  if (runtimeStore.proxyEnabled) return 'HTTP/SOCKS'
-  return '仅本地端口'
-})
-
-const powerSubtitle = computed(() => {
-  if (!runtimeStore.isRunning) return '点击启动核心'
-  const mode = runtimeStore.isTunEnabled ? 'TUN 接管' : (runtimeStore.proxyEnabled ? '系统代理' : '本地端口')
-  return `${mode} · ${ROUTING_LABELS[runtimeStore.routingMode]}`
-})
 
 const speedCells = computed(() =>
   settingsStore.settings.speedtest.website_targets.map(r => ({
@@ -198,22 +197,41 @@ const speedCells = computed(() =>
   background: rgba(255, 255, 255, 0.006);
 }
 
+.power-wrap {
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  overflow: hidden;
+  transition: border-color var(--el-transition-duration), background var(--el-transition-duration);
+}
+
+.power-wrap:hover {
+  border-color: var(--border-active);
+}
+
+.power-wrap.running {
+  border-color: rgba(118, 211, 154, 0.28);
+  background: linear-gradient(135deg, rgba(118, 211, 154, 0.09), rgba(118, 211, 154, 0.02));
+}
+
+.power-wrap.running:hover {
+  border-color: rgba(118, 211, 154, 0.44);
+}
+
 .power-card {
   width: 100%;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 10px var(--spacing-md);
-  border: 1px solid var(--border-soft);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
+  gap: 10px;
+  padding: 9px var(--spacing-md);
+  border: none;
+  background: transparent;
   text-align: left;
   cursor: pointer;
-  transition: border-color var(--el-transition-duration), background var(--el-transition-duration);
+  transition: background var(--el-transition-duration);
 }
 
 .power-card:hover:not(:disabled) {
-  border-color: var(--border-active);
   background: var(--bg-hover);
 }
 
@@ -222,21 +240,9 @@ const speedCells = computed(() =>
   cursor: not-allowed;
 }
 
-.power-card.running {
-  border-color: rgba(118, 211, 154, 0.28);
-  background: linear-gradient(135deg, rgba(118, 211, 154, 0.09), rgba(118, 211, 154, 0.02));
-}
-
-.power-left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
 .power-orb {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border-radius: var(--radius-md);
   display: inline-flex;
   align-items: center;
@@ -245,50 +251,78 @@ const speedCells = computed(() =>
   background: var(--bg-input);
   border: 1px solid var(--border-soft);
   color: var(--text-tertiary);
-  font-size: 15px;
+  font-size: 14px;
 }
 
-.power-card.running .power-orb {
+.power-wrap.running .power-orb {
   background: var(--success-light);
   border-color: rgba(118, 211, 154, 0.35);
   color: var(--success);
-}
-
-.power-meta {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
 }
 
 .power-status {
   font-size: var(--font-sm);
   font-weight: var(--weight-bold);
   color: var(--text-primary);
-  line-height: 1.25;
 }
 
-.power-sub {
+.active-node-anchor {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-xs);
+  padding: 6px var(--spacing-md);
+  border: none;
+  border-top: 1px solid var(--border-soft);
+  background: rgba(15, 21, 28, 0.45);
+  color: var(--text-secondary);
   font-size: 11px;
-  color: var(--text-tertiary);
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--el-transition-duration), color var(--el-transition-duration);
+}
+
+.power-wrap.running .active-node-anchor {
+  border-top-color: rgba(118, 211, 154, 0.14);
+}
+
+.active-node-anchor:hover {
+  background: var(--primary-light);
+  color: var(--text-primary);
+}
+
+.anchor-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.anchor-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+  flex-shrink: 0;
+}
+
+.anchor-dot.running {
+  background: var(--primary);
+}
+
+.anchor-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.power-pill {
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: var(--bg-input);
-  color: var(--text-tertiary);
+.anchor-ms {
   font-family: var(--mono);
-  font-size: 11px;
   font-weight: var(--weight-bold);
+  font-variant-numeric: tabular-nums;
   flex-shrink: 0;
-}
-
-.power-card.running .power-pill {
-  background: var(--success-light);
-  color: var(--success);
 }
 
 .control-group {
@@ -381,39 +415,6 @@ const speedCells = computed(() =>
 .routing-row {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 3px;
-  padding: 3px;
-  border: 1px solid var(--border-soft);
-  border-radius: var(--radius-sm);
-  background: var(--bg-input);
-}
-
-.routing-btn {
-  height: 24px;
-  border: none;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: var(--font-xs);
-  font-weight: var(--weight-medium);
-  cursor: pointer;
-  transition: background var(--el-transition-duration), color var(--el-transition-duration);
-}
-
-.routing-btn:hover:not(:disabled) {
-  color: var(--text-primary);
-  background: var(--bg-hover);
-}
-
-.routing-btn.active {
-  background: var(--primary-light);
-  color: var(--primary);
-  font-weight: var(--weight-bold);
-}
-
-.routing-btn:disabled {
-  opacity: 0.55;
-  cursor: not-allowed;
 }
 
 .panel-card {

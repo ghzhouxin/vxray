@@ -4,13 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"v2ray-server/internal/config"
 	"v2ray-server/internal/constants"
 	"v2ray-server/internal/model"
 	"v2ray-server/internal/service"
@@ -57,20 +57,18 @@ func (h *handler) handleError(c *gin.Context, err error) bool {
 		response.Conflict(c, "网站测速进行中")
 	case errors.Is(err, service.ErrNoActiveNode):
 		response.BadRequest(c, "请先选择一个节点")
+	case errors.Is(err, service.ErrInvalidSubscriptionURL), errors.Is(err, config.ErrInvalidRoutingMode):
+		response.BadRequest(c, err.Error())
 	case errors.Is(err, service.ErrSubscriptionRefreshRunning):
 		response.Conflict(c, "已有订阅更新任务执行中")
 	case errors.As(err, &syntaxErr), errors.As(err, &typeErr):
 		response.BadRequest(c, "JSON 格式错误: "+err.Error())
 	default:
-		if h.services != nil && h.services.Log != nil {
-			h.services.Log.Error(constants.TagApp, fmt.Sprintf("API 内部错误: %s %s", c.Request.Method, c.Request.URL.Path), map[string]any{
-				"method": c.Request.Method,
-				"path":   c.Request.URL.Path,
-				"error":  err.Error(),
-			})
-		} else {
-			log.Printf("api: internal error: %v", err)
-		}
+		h.services.Log.Error(constants.TagApp, fmt.Sprintf("API 内部错误: %s %s", c.Request.Method, c.Request.URL.Path), map[string]any{
+			"method": c.Request.Method,
+			"path":   c.Request.URL.Path,
+			"error":  err.Error(),
+		})
 		response.InternalError(c, err.Error())
 	}
 	return true

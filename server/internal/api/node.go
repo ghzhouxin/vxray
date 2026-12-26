@@ -39,12 +39,12 @@ func (h *handler) deleteNode(c *gin.Context) {
 }
 
 func (h *handler) deleteFailedNodes(c *gin.Context) {
-	var req nodeActionFilterRequest
-	if !bindJSON(c, &req) {
+	var filter model.NodeFilter
+	if !bindJSON(c, &filter) {
 		return
 	}
 
-	count, err := h.services.Node.DeleteFailedNodesByFilter(buildNodeActionFilter(req))
+	count, err := h.services.Node.DeleteFailedNodesByFilter(filter)
 	if h.handleError(c, err) {
 		return
 	}
@@ -59,7 +59,7 @@ func (h *handler) speedTestNodes(c *gin.Context) {
 
 	selection := service.NodeSpeedTestSelection{
 		IDs:    req.IDs,
-		Filter: buildNodeActionFilter(req.Filter),
+		Filter: req.Filter,
 	}
 
 	bus, err := h.services.Node.StartSpeedTestJob(selection)
@@ -71,13 +71,4 @@ func (h *handler) speedTestNodes(c *gin.Context) {
 
 func (h *handler) cancelNodeSpeedTest(c *gin.Context) {
 	response.Success(c, gin.H{"cancelled": h.services.Node.CancelSpeedTest()})
-}
-
-func buildNodeActionFilter(req nodeActionFilterRequest) model.NodeFilter {
-	return model.NodeFilter{
-		SubscriptionID:  req.SubscriptionID,
-		Protocol:        req.Protocol,
-		Keyword:         req.Keyword,
-		LatencyStatuses: req.LatencyStatuses,
-	}
 }

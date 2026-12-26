@@ -8,8 +8,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"v2ray-server/pkg/process"
 )
 
 const (
@@ -86,7 +84,7 @@ func killRoot(pid int, sig string) error {
 //  2. 超时则 KILL 并等待真实消亡（否则端口仍被占，紧接着拉起 user xray 必然 EADDRINUSE）；
 //  3. sudo 前端仅 best-effort 回收——真实 xray 已死时 sudo 会自行退出，即使回收超时也
 //     不能据此判定「停止失败」把 TUN 状态回滚成已开启。
-func (m *Manager) stopRoot(proc *process.Process, configPath string) error {
+func (m *Manager) stopRoot(proc *childProcess, configPath string) error {
 	var errs []error
 	for _, pid := range rootPids(configPath) {
 		if err := terminateRoot(pid, rootTermWait); err != nil {
@@ -119,7 +117,7 @@ func terminateRoot(pid int, termWait time.Duration) error {
 
 // reapFrontend 收尾 sudo 前端（proc 为 nil 或已退出时为无害空操作）。
 // 真实 xray 退出后 sudo 会随之退出，先等自然退出；超时再主动 Stop，错误忽略。
-func reapFrontend(proc *process.Process, timeout time.Duration) {
+func reapFrontend(proc *childProcess, timeout time.Duration) {
 	if proc == nil {
 		return
 	}

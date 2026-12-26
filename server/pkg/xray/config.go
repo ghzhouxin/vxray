@@ -285,22 +285,28 @@ type ListenAddr struct {
 
 func (a ListenAddr) String() string { return net.JoinHostPort(a.Host, strconv.Itoa(a.Port)) }
 
-// ListenAddrsOf 提取配置中全部需要独占的监听地址：所有带端口的 inbound 以及 gRPC api。
-// 用于在 root/user 两个 xray 实例交接时确认「上一个实例的端口已全部交还」。
-func ListenAddrsOf(configPath string) []ListenAddr {
+// InboundEntry 是 xray 配置中单个带端口 inbound 的精简视图。
+type InboundEntry struct {
+	Protocol string
+	Host     string
+	Port     int
+}
+
+// ParseConfigEndpoints 统一解析 xray 配置文件中的全部带端口 inbound 与 gRPC api 监听地址。
+func ParseConfigEndpoints(configPath string) (inbounds []InboundEntry, apiListen string) {
 	var cfg struct {
 		API *struct {
 			Listen string `json:"listen"`
 		} `json:"api"`
 		Inbounds []struct {
-			Listen string `json:"listen"`
-			Port   any    `json:"port"`
+			Protocol string `json:"protocol"`
+			Listen   string `json:"listen"`
+			Port     any    `json:"port"`
 		} `json:"inbounds"`
 	}
 	if err := utils.ReadJSON(configPath, &cfg); err != nil {
-		return nil
+		return nil, ""
 	}
-	var addrs []ListenAddr
 	for _, in := range cfg.Inbounds {
 		port := utils.PortOf(in.Port)
 		if port <= 0 {
@@ -310,10 +316,38 @@ func ListenAddrsOf(configPath string) []ListenAddr {
 		if host == "" {
 			host = "0.0.0.0" // xray 默认监听全部地址
 		}
-		addrs = append(addrs, ListenAddr{Host: host, Port: port})
+		inbounds = append(inbounds, InboundEntry{Protocol: in.Protocol, Host: host, Port: port})
 	}
-	if cfg.API != nil && cfg.API.Listen != "" {
-		if host, p, err := net.SplitHostPort(cfg.API.Listen); err == nil {
+	if cfg.API != nil {
+		apiListen = strings.TrimSpace(cfg.API.Listen)
+	}
+	return inbounds, apiListen
+}
+
+// ExtractProxyPorts 从配置文件中提取 HTTP / SOCKS 本地入站端口。
+func ExtractProxyPorts(configPath string) (httpPort, socksPort int) {
+	inbounds, _ := ParseConfigEndpoints(configPath)
+	for _, in := range inbounds {
+		switch in.Protocol {
+		case "http":
+			httpPort = in.Port
+		case "socks":
+			socksPort = in.Port
+		}
+	}
+	return httpPort, socksPort
+}
+
+// ListenAddrsOf 提取配置中全部需要独占的监听地址：所有带端口的 inbound 以及 gRPC api。
+// 用于在 root/user 两个 xray 实例交接时确认「上一个实例的端口已全部交还」。
+func ListenAddrsOf(configPath string) []ListenAddr {
+	inbounds, apiListen := ParseConfigEndpoints(configPath)
+	addrs := make([]ListenAddr, 0, len(inbounds)+1)
+	for _, in := range inbounds {
+		addrs = append(addrs, ListenAddr{Host: in.Host, Port: in.Port})
+	}
+	if apiListen != "" {
+		if host, p, err := net.SplitHostPort(apiListen); err == nil {
 			if port, err := strconv.Atoi(p); err == nil && port > 0 {
 				addrs = append(addrs, ListenAddr{Host: host, Port: port})
 			}
@@ -349,23 +383,8 @@ func WaitAddrsFree(addrs []ListenAddr, timeout time.Duration) []ListenAddr {
 
 // socksPortOf 提取配置中首个可用的 socks inbound 端口，用于启动就绪探测；无则返回 0。
 func socksPortOf(configPath string) int {
-	var cfg struct {
-		Inbounds []struct {
-			Protocol string `json:"protocol"`
-			Port     any    `json:"port"`
-		} `json:"inbounds"`
-	}
-	if err := utils.ReadJSON(configPath, &cfg); err != nil {
-		return 0
-	}
-	for _, in := range cfg.Inbounds {
-		if in.Protocol == "socks" {
-			if port := utils.PortOf(in.Port); port > 0 {
-				return port
-			}
-		}
-	}
-	return 0
+	_, socksPort := ExtractProxyPorts(configPath)
+	return socksPort
 }
 
 func portDialable(port int) bool {

@@ -2,7 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { settingsApi } from '@/api'
 import { withLoading } from '@/utils/async'
-import type { SpeedTestTarget, SystemMeta, UserSettings } from '@/types'
+import type { SystemMeta, UserSettings } from '@/types'
 
 function createUserSettings(): UserSettings {
   return {
@@ -38,10 +38,15 @@ export const useSettingsStore = defineStore('settings', () => {
     })
   }
 
-  async function saveUserSettings() {
-    await withLoading(settingsSaving, async () => {
-      await settingsApi.update(settings.value)
-    })
+  async function patchSettings(updater: (draft: UserSettings) => void) {
+    const previous = JSON.parse(JSON.stringify(settings.value)) as UserSettings
+    updater(settings.value)
+    try {
+      await withLoading(settingsSaving, () => settingsApi.update(settings.value))
+    } catch (e) {
+      settings.value = previous
+      throw e
+    }
   }
 
   // resetAndSaveUserSettings 从后端拿最新默认值，直接保存到后端并刷新前端 state。
@@ -54,13 +59,9 @@ export const useSettingsStore = defineStore('settings', () => {
     })
   }
 
-  function updateWebsiteTargets(targets: SpeedTestTarget[]) {
-    settings.value.speedtest.website_targets = targets
-  }
-
   return {
     settings, systemMeta,
     loading, settingsSaving,
-    fetchConfigView, saveUserSettings, resetAndSaveUserSettings, updateWebsiteTargets
+    fetchConfigView, patchSettings, resetAndSaveUserSettings
   }
 })

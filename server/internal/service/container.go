@@ -67,7 +67,7 @@ func Init(db *gorm.DB, cfg *config.State) (*Container, error) {
 	userMgr := newManager(constants.TagXray, false, paths.XrayLogPath, paths.XrayPidPath)
 	rootMgr := newManager(constants.TagTun, true, paths.TunLogPath, paths.TunPidPath)
 
-	userMgr.CleanupStale(paths.XrayConfigPath)
+	userMgr.CleanupStale("")
 	rootMgr.CleanupStale(paths.TunConfigPath)
 	logSvc.TruncateFiles() // 残留进程已回收，清空上一次运行的日志文件
 
@@ -75,10 +75,7 @@ func Init(db *gorm.DB, cfg *config.State) (*Container, error) {
 		HTTPPort:  constants.ProxyHTTPPort,
 		SOCKSPort: constants.ProxySOCKSPort,
 		PortProvider: func() (int, int) {
-			ports, err := cfg.XrayPorts()
-			if err != nil || ports == nil {
-				return 0, 0
-			}
+			ports := cfg.XrayPorts()
 			return ports.HTTPPort, ports.SOCKSPort
 		},
 	})

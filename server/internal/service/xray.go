@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -36,9 +38,6 @@ type XrayService struct {
 	tunState        atomic.Int32
 	proxyWasEnabled atomic.Bool
 	lastCrashAt     time.Time // 受 opMu 保护
-	activeMu        sync.RWMutex
-	activeLoaded    bool
-	activeNode      *model.Node
 }
 
 const (
@@ -69,9 +68,8 @@ func NewXrayService(
 	}
 }
 
-func (s *XrayService) Version() string     { return s.version }
-func (s *XrayService) RoutingMode() string { return s.cfg.RoutingMode() }
-func (s *XrayService) apiPort() int        { return s.cfg.SystemMeta().Xray.APIPort }
+func (s *XrayService) Version() string { return s.version }
+func (s *XrayService) apiPort() int    { return s.cfg.SystemMeta().Xray.APIPort }
 
 func (s *XrayService) Close() error {
 	s.api.Close()
@@ -154,7 +152,9 @@ func (s *XrayService) launchLocked(tun bool, portWait time.Duration, retry bool)
 	if err != nil {
 		return fmt.Errorf("prepare runtime config: %w", err)
 	}
-	s.waitPortsFree(configPath, portWait)
+	if !tun {
+		s.waitPortsFree(configPath, portWait)
+	}
 
 	mgr := s.user
 	if tun {
@@ -238,9 +238,10 @@ func (s *XrayService) Stop() error {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 
-	s.relay.Stop()
-	if s.TunEnabled() || (s.root != nil && s.root.Running()) {
-		s.shutdownTunLocked() // 停 root 即可，无需先恢复 user 再停
+	if s.TunEnabled() || s.root.Running() {
+		s.shutdownTunLocked() // 停 relay + root 即可，无需先恢复 user 再停
+	} else {
+		s.relay.Stop()
 	}
 	s.logger.Info("停止 Xray", nil)
 	if err := s.user.Stop(); err != nil {
@@ -277,13 +278,24 @@ func (s *XrayService) Restart() error {
 }
 
 func (s *XrayService) Status() bool {
-	return (s.user != nil && s.user.Running()) || (s.root != nil && s.root.Running())
+	return s.user.Running() || s.root.Running()
 }
 
-func (s *XrayService) GetConfig() (string, error) { return s.cfg.XrayConfigContent() }
-
-func (s *XrayService) GetDefaultConfig() (string, error) {
-	return s.cfg.DefaultXrayConfigContent()
+// GetRuntimeConfig 返回当前实际生效的运行时配置（TUN 态读 tun-config.json，否则读 runtime-config.json）。
+func (s *XrayService) GetRuntimeConfig() (string, string, error) {
+	paths := s.cfg.SystemMeta().Paths
+	path := paths.RuntimeConfigPath
+	if s.TunEnabled() {
+		path = paths.TunConfigPath
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", filepath.Base(path), nil
+		}
+		return "", filepath.Base(path), fmt.Errorf("read runtime config: %w", err)
+	}
+	return string(data), filepath.Base(path), nil
 }
 
 func (s *XrayService) SaveConfig(content string) error {
@@ -299,38 +311,18 @@ func (s *XrayService) SaveConfig(content string) error {
 	return nil
 }
 
-func (s *XrayService) InvalidateActiveNodeCache() {
-	s.activeMu.Lock()
-	s.activeLoaded = false
-	s.activeNode = nil
-	s.activeMu.Unlock()
-}
-
 func (s *XrayService) GetActiveNode() *model.Node {
 	nodeID := s.cfg.ActiveNodeID()
 	if nodeID == 0 {
 		return nil
 	}
-	s.activeMu.RLock()
-	if s.activeLoaded && (s.activeNode == nil || s.activeNode.ID == nodeID) {
-		node := s.activeNode
-		s.activeMu.RUnlock()
-		return node
-	}
-	s.activeMu.RUnlock()
-
 	node, err := s.nodeRepo.FindByID(nodeID)
 	if err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
 			s.logger.Error("获取活动节点失败", map[string]any{"node_id": nodeID, "error": err.Error()})
-			return nil
 		}
-		node = nil
+		return nil
 	}
-	s.activeMu.Lock()
-	s.activeNode = node
-	s.activeLoaded = true
-	s.activeMu.Unlock()
 	return node
 }
 
@@ -347,10 +339,6 @@ func (s *XrayService) SetActiveNode(id uint) error {
 	if err := s.cfg.SetActiveNodeID(id); err != nil {
 		s.logger.Error("持久化活动节点失败", map[string]any{"node_id": id, "error": err.Error()})
 	}
-	s.activeMu.Lock()
-	s.activeNode = node
-	s.activeLoaded = true
-	s.activeMu.Unlock()
 
 	// xray 未运行（user/root 均未起）时仅持久化，启动时写入运行配置生效。
 	if !s.Status() {
@@ -367,8 +355,4 @@ func (s *XrayService) SetActiveNode(id uint) error {
 		"protocol":  node.Protocol,
 	})
 	return nil
-}
-
-func (s *XrayService) XrayPorts() (*config.XrayPorts, error) {
-	return s.cfg.XrayPorts()
 }

@@ -1,4 +1,4 @@
-package process
+package xray
 
 import (
 	"bufio"
@@ -12,14 +12,14 @@ import (
 	"time"
 )
 
-type LogCallback func(line string)
+type lineCallback func(line string)
 
-type Options struct {
+type processOptions struct {
 	Binary  string
 	Args    []string
 	Env     []string
 	LogFile string
-	OnLine  LogCallback
+	OnLine  lineCallback
 }
 
 // tailLines 保留最近若干行输出：启动失败时把 xray 的真实报错（如 EADDRINUSE）带回给调用方，
@@ -27,10 +27,13 @@ type Options struct {
 const (
 	tailLines       = 20
 	maxLogFileBytes = 5 * 1024 * 1024 // 原始日志文件 5MB 上限，超限自动截断避免长期运行爆盘
+	// drainGrace 子进程退出后给 drain 读完管道残留输出的宽限。root 模式下真实 xray 是 sudo 的子进程，
+	// 继承了写端，sudo 前端退出后管道可能永远收不到 EOF，因此必须有界。
+	drainGrace = 500 * time.Millisecond
 )
 
-type Process struct {
-	opts   Options
+type childProcess struct {
+	opts   processOptions
 	cmd    *exec.Cmd
 	exited chan struct{}
 	mu     sync.Mutex
@@ -39,11 +42,11 @@ type Process struct {
 	tail   []string
 }
 
-func New(opts Options) *Process {
-	return &Process{opts: opts}
+func newChildProcess(opts processOptions) *childProcess {
+	return &childProcess{opts: opts}
 }
 
-func (p *Process) Start() error {
+func (p *childProcess) Start() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -72,7 +75,6 @@ func (p *Process) Start() error {
 		pw.Close()
 		return fmt.Errorf("start %s: %w", p.opts.Binary, err)
 	}
-	// 父进程立即关闭写端：子进程退出后 drain 读到 EOF。
 	pw.Close()
 
 	p.cmd = cmd
@@ -88,7 +90,7 @@ func (p *Process) Start() error {
 	return nil
 }
 
-func (p *Process) drain(pr *os.File) {
+func (p *childProcess) drain(pr *os.File) {
 	defer pr.Close()
 
 	var logFile *os.File
@@ -125,7 +127,7 @@ func (p *Process) drain(pr *os.File) {
 	}
 }
 
-func (p *Process) pushTail(line string) {
+func (p *childProcess) pushTail(line string) {
 	p.tailMu.Lock()
 	defer p.tailMu.Unlock()
 	if len(p.tail) >= tailLines {
@@ -134,15 +136,13 @@ func (p *Process) pushTail(line string) {
 	p.tail = append(p.tail, line)
 }
 
-// Tail 返回最近的输出行（最多 tailLines 行）。
-func (p *Process) Tail() []string {
+func (p *childProcess) Tail() []string {
 	p.tailMu.Lock()
 	defer p.tailMu.Unlock()
 	return slices.Clone(p.tail)
 }
 
-// WaitExited 等待进程退出，返回是否在 timeout 内退出。
-func (p *Process) WaitExited(timeout time.Duration) bool {
+func (p *childProcess) WaitExited(timeout time.Duration) bool {
 	select {
 	case <-p.Exited():
 		return true
@@ -151,23 +151,17 @@ func (p *Process) WaitExited(timeout time.Duration) bool {
 	}
 }
 
-// drainGrace 子进程退出后给 drain 读完管道残留输出的宽限。启动失败的关键报错往往是最后
-// 几行，立即关闭读端会把它们丢掉；但不能无限等：root 模式下真实 xray 是 sudo 的子进程，
-// 继承了写端，sudo 前端退出后管道可能永远收不到 EOF。
-const drainGrace = 500 * time.Millisecond
-
-func (p *Process) wait(cmd *exec.Cmd, pr *os.File, exited, drained chan struct{}) {
+func (p *childProcess) wait(cmd *exec.Cmd, pr *os.File, exited, drained chan struct{}) {
 	_ = cmd.Wait()
 	select {
 	case <-drained:
 	case <-time.After(drainGrace):
-		// 关闭读端使 drain 退出（logFile 由 drain 关闭）。
 		pr.Close()
 	}
 	close(exited)
 }
 
-func (p *Process) Stop(timeout time.Duration) error {
+func (p *childProcess) Stop(timeout time.Duration) error {
 	p.mu.Lock()
 	cmd := p.cmd
 	exited := p.exited
@@ -190,13 +184,11 @@ func (p *Process) Stop(timeout time.Duration) error {
 		return nil
 	case <-time.After(timeout):
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		// SIGKILL 后等待回收有界：进程卡死（如 D 状态）时不再永久阻塞 shutdown。
 		select {
 		case <-exited:
 		case <-time.After(time.Second):
 			return fmt.Errorf("process %d survived SIGKILL", cmd.Process.Pid)
 		}
-		// 进程组仍存活（如 root 成员对用户态信号免疫）→ 上报，由调用方兜底
 		if err := syscall.Kill(-cmd.Process.Pid, 0); err == nil || errors.Is(err, syscall.EPERM) {
 			return fmt.Errorf("process group %d survived SIGKILL", cmd.Process.Pid)
 		}
@@ -204,7 +196,7 @@ func (p *Process) Stop(timeout time.Duration) error {
 	}
 }
 
-func (p *Process) Running() bool {
+func (p *childProcess) Running() bool {
 	p.mu.Lock()
 	exited := p.exited
 	p.mu.Unlock()
@@ -219,7 +211,7 @@ func (p *Process) Running() bool {
 	}
 }
 
-func (p *Process) PID() int {
+func (p *childProcess) PID() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.cmd != nil && p.cmd.Process != nil {
@@ -228,7 +220,7 @@ func (p *Process) PID() int {
 	return -1
 }
 
-func (p *Process) Exited() <-chan struct{} {
+func (p *childProcess) Exited() <-chan struct{} {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.exited == nil {

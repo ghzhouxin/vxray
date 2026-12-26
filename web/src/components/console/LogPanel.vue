@@ -2,10 +2,6 @@
   <footer class="log-panel" :class="{ collapsed: logStore.collapsed, resizing }" :style="logStore.collapsed ? undefined : { height: `${logStore.height}px` }">
     <div v-if="!logStore.collapsed" class="resize-handle" title="拖动调整日志面板高度" @mousedown.prevent="startResize" />
     <div class="log-header" @click="logStore.collapsed = !logStore.collapsed">
-      <div class="log-header-hit">
-        <div class="log-header-title">日志</div>
-      </div>
-
       <div v-if="!logStore.collapsed" class="log-toolbar" @click.stop>
         <div class="view-pills">
           <button
@@ -52,7 +48,7 @@
             <button
               v-if="logStore.keyword"
               type="button"
-              class="log-search-clear"
+              class="vx-search-clear"
               title="清空搜索 (Esc)"
               @click="logStore.keyword = ''"
             >
@@ -63,7 +59,7 @@
             tooltip="复制诊断快照"
             tone="muted"
             :size="ICON_BUTTON_SIZE_SM"
-            @click="emit('copy-diagnostic')"
+            @click="copyDiagnosticSnapshot"
           >
             <CopyDocument />
           </IconButton>
@@ -161,7 +157,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { CopyDocument, Delete } from '@element-plus/icons-vue'
 import type { AccessLog, Log, LogViewMode, TrafficRouteFilter } from '@/types'
-import { useLogStore } from '@/stores'
+import { useLogStore, useNodeStore, useRuntimeStore } from '@/stores'
 import { ICON_BUTTON_SIZE_SM } from '@/constants'
 import { formatClock, formatDateTime, formatJsonString } from '@/utils/formatters'
 import { copyText } from '@/utils/clipboard'
@@ -182,8 +178,30 @@ const routeFilterOptions: { value: TrafficRouteFilter; label: string; tone?: str
   { value: 'block', label: 'BLOCK', tone: 'error' }
 ]
 
-const emit = defineEmits<{ 'copy-diagnostic': [] }>()
 const logStore = useLogStore()
+const runtimeStore = useRuntimeStore()
+const nodeStore = useNodeStore()
+
+async function copyDiagnosticSnapshot() {
+  const modeText = !runtimeStore.isRunning
+    ? '已停止'
+    : `${runtimeStore.isTunEnabled ? 'TUN' : '用户态'} / ${runtimeStore.routingMode}`
+  const header = [
+    '### VXRay 诊断快照',
+    `- Xray 版本: ${runtimeStore.xrayVersion || '-'} | 状态: ${modeText} | 端口: HTTP ${runtimeStore.ports.http || '-'} / SOCKS ${runtimeStore.ports.socks || '-'}`,
+    `- 节点统计: 全部 ${nodeStore.summary.all} / 可用 ${nodeStore.summary.available} / 待测 ${nodeStore.summary.pending} / 超时 ${nodeStore.summary.timeout}`
+  ]
+  const body = logStore.view === 'traffic'
+    ? [
+        `- 最近流量路由 (${Math.min(logStore.accessLogs.length, 30)} 条):`,
+        ...logStore.accessLogs.slice(0, 30).map(l => `  - [${l.created_at}] [${l.rejected ? 'REJECT' : l.outbound.toUpperCase()}] [${l.inbound || '-'}] ${l.target}`)
+      ]
+    : [
+        `- 最近日志 (${Math.min(logStore.logs.length, 30)} 条):`,
+        ...logStore.logs.slice(0, 30).map(l => `  - [${l.created_at}] [${l.level}] [${l.tag}] ${l.message}${l.detail ? ` ${l.detail}` : ''}`)
+      ]
+  await copyText([...header, ...body].join('\n'), '已复制诊断快照', '复制诊断快照失败')
+}
 
 const loadMoreSentinel = ref<HTMLElement>()
 const logBodyRef = ref<HTMLElement>()
@@ -363,19 +381,6 @@ onBeforeUnmount(() => {
   cursor: pointer;
 }
 
-.log-header-hit {
-  display: flex;
-  align-items: center;
-  height: 100%;
-  flex-shrink: 0;
-}
-
-.log-header-title {
-  font-size: var(--font-sm);
-  font-weight: var(--weight-bold);
-  color: var(--text-primary);
-}
-
 .log-toolbar {
   display: flex;
   align-items: center;
@@ -522,27 +527,6 @@ onBeforeUnmount(() => {
 .log-keyword {
   width: 100%;
   padding-right: 22px;
-}
-
-.log-search-clear {
-  position: absolute;
-  top: 50%;
-  right: 4px;
-  transform: translateY(-50%);
-  width: 16px;
-  height: 16px;
-  border: none;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--text-tertiary);
-  font-size: 13px;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.log-search-clear:hover {
-  color: var(--text-primary);
-  background: var(--bg-hover);
 }
 
 .log-body-wrap {

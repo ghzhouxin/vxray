@@ -11,7 +11,7 @@
         <button
           v-if="keyword"
           type="button"
-          class="search-clear"
+          class="vx-search-clear"
           title="清空搜索 (Esc)"
           @click="keyword = ''"
         >
@@ -62,12 +62,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { useDebounceFn } from '@vueuse/core'
+import { computed } from 'vue'
 import { Aim, CircleCheck, Delete, Refresh } from '@element-plus/icons-vue'
 import { useNodeStore, useOperationStore, useSubscriptionStore } from '@/stores'
-import { ALL_OPTION_LABEL, ALL_OPTION_VALUE, DEBOUNCE_MS } from '@/constants'
-import { handleError } from '@/utils/message'
+import { ALL_OPTION_LABEL, ALL_OPTION_VALUE } from '@/constants'
 import IconButton from '@/components/IconButton.vue'
 import BaseSelect from '@/components/BaseSelect.vue'
 
@@ -78,8 +76,6 @@ const operationStore = useOperationStore()
 const keyword = computed({ get: () => nodeStore.filter.keyword || '', set: v => { nodeStore.filter.keyword = v || undefined } })
 const protocolFilter = computed({ get: () => nodeStore.filter.protocol || '', set: v => { nodeStore.filter.protocol = v || undefined } })
 const subscriptionFilter = computed({ get: () => nodeStore.filter.subscriptionId || '', set: (v: number | '') => { nodeStore.filter.subscriptionId = v || undefined } })
-const debouncedFetch = useDebounceFn(() => nodeStore.fetchNodes().catch(e => handleError(e, '加载节点失败')), DEBOUNCE_MS)
-watch([keyword, protocolFilter, subscriptionFilter, () => nodeStore.filter.latencyStatuses], debouncedFetch)
 
 const protocolOptions = computed(() => [
   { label: ALL_OPTION_LABEL, value: ALL_OPTION_VALUE },
@@ -91,17 +87,9 @@ const subscriptionSelectOptions = computed(() => [
   ...subscriptionStore.subscriptions.map(s => ({ label: s.name, value: String(s.id) }))
 ])
 
-const activeSpeedAction = ref<'retest' | 'available' | null>(null)
-watch(() => operationStore.running, running => { if (!running) activeSpeedAction.value = null })
-
-function runSpeedAction(key: 'retest' | 'available', fn: () => void) {
-  activeSpeedAction.value = key
-  fn()
-}
-
 const speedButtons = computed(() => [
-  { key: 'retest', icon: Aim, tooltip: '补测 (Alt+T)', disabled: operationStore.running, working: activeSpeedAction.value === 'retest' && operationStore.running, tone: 'primary' as const, onClick: () => runSpeedAction('retest', operationStore.retestTimeout) },
-  { key: 'available', icon: CircleCheck, tooltip: '重测可用 (Alt+V)', disabled: operationStore.running, working: activeSpeedAction.value === 'available' && operationStore.running, tone: 'primary' as const, onClick: () => runSpeedAction('available', operationStore.testAvailable) },
+  { key: 'retest', icon: Aim, tooltip: '补测 (Alt+T)', disabled: operationStore.running, working: operationStore.activeSpeedAction === 'retest' && operationStore.running, tone: 'primary' as const, onClick: operationStore.retestTimeout },
+  { key: 'available', icon: CircleCheck, tooltip: '重测可用 (Alt+V)', disabled: operationStore.running, working: operationStore.activeSpeedAction === 'available' && operationStore.running, tone: 'primary' as const, onClick: operationStore.testAvailable },
   { key: 'delete', icon: Delete, tooltip: '清理失效 (Alt+D)', disabled: nodeStore.deletingFailed || operationStore.running, working: nodeStore.deletingFailed, tone: 'danger' as const, onClick: () => nodeStore.removeFailedNodes() }
 ])
 </script>
@@ -162,27 +150,6 @@ const speedButtons = computed(() => [
   transition: var(--el-transition-duration);
 }
 
-.search-clear {
-  position: absolute;
-  top: 50%;
-  right: 6px;
-  transform: translateY(-50%);
-  width: 18px;
-  height: 18px;
-  border: none;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--text-tertiary);
-  font-size: 14px;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.search-clear:hover {
-  color: var(--text-primary);
-  background: var(--bg-hover);
-}
-
 .search-input::placeholder {
   color: var(--text-tertiary);
   font-weight: var(--weight-regular);
@@ -190,7 +157,7 @@ const speedButtons = computed(() => [
 
 .search-input:hover,
 .search-input:focus {
-  border-color: var(--primary);
+  border-color: var(--border-active);
   background: var(--bg-hover);
   color: var(--text-primary);
 }

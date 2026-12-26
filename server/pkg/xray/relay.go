@@ -18,12 +18,13 @@ type PortForward struct {
 // 避免 root → user 跨 UID 端口交接触发 macOS 30s TIME_WAIT（EADDRINUSE）。
 type PortRelay struct {
 	mu        sync.Mutex
+	stopped   bool
 	listeners []net.Listener
 	conns     map[net.Conn]struct{}
 }
 
 func NewPortRelay() *PortRelay {
-	return &PortRelay{conns: make(map[net.Conn]struct{})}
+	return &PortRelay{stopped: true, conns: make(map[net.Conn]struct{})}
 }
 
 // Start 启动全部转发监听；若之前已有监听会先关闭。任一端口绑定失败时回滚已绑定端口。
@@ -46,6 +47,7 @@ func (r *PortRelay) Start(forwards []PortForward) error {
 	}
 
 	r.mu.Lock()
+	r.stopped = false
 	r.listeners = listeners
 	r.mu.Unlock()
 
@@ -58,6 +60,7 @@ func (r *PortRelay) Start(forwards []PortForward) error {
 // Stop 关闭全部监听与活跃转发连接（幂等）。
 func (r *PortRelay) Stop() {
 	r.mu.Lock()
+	r.stopped = true
 	listeners := r.listeners
 	r.listeners = nil
 	conns := make([]net.Conn, 0, len(r.conns))
@@ -92,7 +95,11 @@ func (r *PortRelay) pipe(src net.Conn, target string) {
 		return
 	}
 
-	r.track(src, dst)
+	if !r.track(src, dst) {
+		_ = src.Close()
+		_ = dst.Close()
+		return
+	}
 	defer func() {
 		r.untrack(src, dst)
 		_ = src.Close()
@@ -110,12 +117,16 @@ func (r *PortRelay) pipe(src net.Conn, target string) {
 	<-done
 }
 
-func (r *PortRelay) track(conns ...net.Conn) {
+func (r *PortRelay) track(conns ...net.Conn) bool {
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.stopped {
+		return false
+	}
 	for _, c := range conns {
 		r.conns[c] = struct{}{}
 	}
-	r.mu.Unlock()
+	return true
 }
 
 func (r *PortRelay) untrack(conns ...net.Conn) {

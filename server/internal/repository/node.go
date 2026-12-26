@@ -111,15 +111,8 @@ func (r *NodeRepository) FindExistingIdentityKeys(nodes []*model.Node) (map[stri
 	return keys, nil
 }
 
-type NodeSummaryCounts struct {
-	All       int64 `gorm:"column:total_count"`
-	Available int64
-	Pending   int64
-	Timeout   int64
-}
-
-func (r *NodeRepository) CountByLatencyStatus() (*NodeSummaryCounts, error) {
-	var counts NodeSummaryCounts
+func (r *NodeRepository) CountByLatencyStatus() (*model.NodeSummary, error) {
+	var counts model.NodeSummary
 	err := r.db.Model(&model.Node{}).Select(`
 		COUNT(*) AS total_count,
 		SUM(CASE WHEN latency >= ? THEN 1 ELSE 0 END) AS available,

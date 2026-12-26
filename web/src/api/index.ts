@@ -46,6 +46,7 @@ export const xrayApi = {
   startRuntime: () => request.post('/xray/runtime/start'),
   stopRuntime: () => request.post('/xray/runtime/stop'),
   getConfig: () => request.get<{ content: string }>('/xray/config'),
+  getRuntimeConfig: () => request.get<{ content: string; file: string }>('/xray/config/runtime'),
   saveConfig: (content: string) => request.put<SaveXrayConfigResponse>('/xray/config', { content }),
   setRoutingMode: (mode: RoutingMode) => request.put<{ routing_mode: RoutingMode }>('/xray/routing-mode', { mode }),
   getDefaultConfig: () => request.get<{ content: string }>('/xray/config/default'),

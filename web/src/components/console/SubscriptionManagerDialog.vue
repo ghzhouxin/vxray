@@ -26,15 +26,24 @@
             </div>
           </div>
           <div v-if="card.sub && expandedKey !== card.key" class="card-meta">
-            <span>{{ card.sub.node_count }} 节点</span>
+            <span v-if="card.host" class="meta-host">{{ card.host }}</span>
             <span v-if="card.mirrors > 1">{{ card.mirrors }} 个镜像</span>
+            <span>{{ card.sub.node_count }} 节点</span>
             <span>{{ card.sub.last_sync_at ? formatTime(card.sub.last_sync_at) : '未同步' }}</span>
-            <span v-if="card.sub.last_sync_status === 'failed'" class="status-failed">更新失败</span>
+            <button
+              v-if="card.sub.last_sync_status === 'failed'"
+              type="button"
+              class="vx-mini-btn danger"
+              title="点击查看错误日志"
+              @click="openSubErrorLog"
+            >
+              更新失败
+            </button>
           </div>
           <div v-if="expandedKey === card.key" class="card-body">
             <el-form :ref="(el: unknown) => setFormRef(card.key, el)" :model="form" :rules="rules" label-position="top">
               <el-form-item label="名称" prop="name"><el-input v-model="form.name" /></el-form-item>
-              <el-form-item label="订阅地址（支持多行镜像）" prop="url">
+              <el-form-item label="订阅地址" prop="url">
                 <el-input v-model="form.url" type="textarea" :rows="4" placeholder="每行一个地址，拉取失败时按顺序自动回退到下一个镜像" />
               </el-form-item>
             </el-form>
@@ -53,7 +62,7 @@ import { computed, watch } from 'vue'
 import { Check, Close, Delete, EditPen, Plus, Refresh } from '@element-plus/icons-vue'
 import type { FormInstance, FormRules } from 'element-plus'
 import type { SubscriptionFormData } from '@/types'
-import { useOperationStore, useSubscriptionStore } from '@/stores'
+import { useLogStore, useOperationStore, useSubscriptionStore } from '@/stores'
 import { useCardEditor } from '@/composables'
 import { ICON_BUTTON_SIZE_LG, ICON_BUTTON_SIZE_SM } from '@/constants'
 import { formatTime } from '@/utils/formatters'
@@ -65,13 +74,17 @@ const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
 
 const subscriptionStore = useSubscriptionStore()
 const operationStore = useOperationStore()
+const logStore = useLogStore()
 
 const formRefs = new Map<string | number, FormInstance>()
 const { expandedKey, form, startCreate, startEdit, cancelEdit } = useCardEditor<SubscriptionFormData>({ name: '', url: '' })
 const editingId = computed(() => typeof expandedKey.value === 'number' ? expandedKey.value : null)
 const cards = computed(() => [
-  ...(expandedKey.value === 'new' ? [{ key: 'new' as const, sub: null, mirrors: 0 }] : []),
-  ...subscriptionStore.subscriptions.map(sub => ({ key: sub.id, sub, mirrors: mirrorCount(sub.url) }))
+  ...(expandedKey.value === 'new' ? [{ key: 'new' as const, sub: null, mirrors: 0, host: '' }] : []),
+  ...subscriptionStore.subscriptions.map(sub => {
+    const urls = parseURLs(sub.url)
+    return { key: sub.id, sub, mirrors: urls.length, host: extractHost(urls[0]) }
+  })
 ])
 
 const rules: FormRules = {
@@ -79,8 +92,18 @@ const rules: FormRules = {
   url: [{ required: true, message: '请输入订阅地址', trigger: 'blur' }]
 }
 
-function mirrorCount(url: string) {
-  return url.split(/\r?\n/).map(s => s.trim()).filter(Boolean).length
+function parseURLs(url: string) {
+  return url.split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+}
+
+function extractHost(url?: string) {
+  if (!url) return ''
+  try { return new URL(url).host } catch { return '' }
+}
+
+function openSubErrorLog() {
+  emit('update:modelValue', false)
+  logStore.openToLatestError()
 }
 
 function setFormRef(key: string | number, el: unknown) {
@@ -102,12 +125,14 @@ watch(() => props.modelValue, open => {
 </script>
 
 <style scoped>
-.status-running,
-.status-failed {
+.status-running {
   font-size: var(--font-xs);
   font-weight: var(--weight-medium);
+  color: var(--warning);
 }
 
-.status-running { color: var(--warning); }
-.status-failed { color: var(--danger); }
+.meta-host {
+  font-family: var(--mono);
+  color: var(--text-secondary);
+}
 </style>

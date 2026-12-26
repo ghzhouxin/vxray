@@ -17,6 +17,7 @@ type State struct {
 	settings     UserSettings
 	activeNodeID uint
 	routingMode  string
+	xrayPorts    XrayPorts
 	mu           sync.RWMutex
 	store        SettingStore
 }
@@ -44,6 +45,7 @@ func Load(store SettingStore) (*State, error) {
 	if err := state.ensureXrayConfig(); err != nil {
 		return nil, err
 	}
+	state.refreshXrayPorts()
 	return state, nil
 }
 

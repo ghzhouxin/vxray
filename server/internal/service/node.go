@@ -15,28 +15,10 @@ import (
 	"v2ray-server/pkg/xray"
 )
 
-// NodeInfo 是 model.Node 的服务层投影，补充 ProtocolLabel 等派生字段。
+// NodeInfo 是 model.Node 的服务层投影，补充 ProtocolLabel 派生字段。
 type NodeInfo struct {
-	ID             uint            `json:"id"`
-	SubscriptionID uint            `json:"subscription_id"`
-	Name           string          `json:"name"`
-	Protocol       string          `json:"protocol"`
-	ProtocolLabel  string          `json:"protocol_label"`
-	Address        string          `json:"address"`
-	Port           int             `json:"port"`
-	RawURL         string          `json:"raw_url"`
-	Transport      types.Transport `json:"transport"`
-	Latency        int64           `json:"latency"`
-	CreatedAt      time.Time       `json:"created_at"`
-	UpdatedAt      time.Time       `json:"updated_at"`
-}
-
-// NodeSummary 按延迟状态统计节点数量。
-type NodeSummary struct {
-	All       int64 `json:"all"`
-	Available int64 `json:"available"`
-	Pending   int64 `json:"pending"`
-	Timeout   int64 `json:"timeout"`
+	model.Node
+	ProtocolLabel string `json:"protocol_label"`
 }
 
 // ProtocolOption 是协议筛选的下拉选项。
@@ -316,18 +298,8 @@ func ToNodeInfo(node *model.Node) *NodeInfo {
 		return nil
 	}
 	return &NodeInfo{
-		ID:             node.ID,
-		SubscriptionID: node.SubscriptionID,
-		Name:           node.Name,
-		Protocol:       node.Protocol,
-		ProtocolLabel:  types.ProtocolLabel(node.Protocol),
-		Address:        node.Address,
-		Port:           node.Port,
-		RawURL:         node.RawURL,
-		Transport:      node.Transport,
-		Latency:        node.Latency,
-		CreatedAt:      node.CreatedAt,
-		UpdatedAt:      node.UpdatedAt,
+		Node:          *node,
+		ProtocolLabel: types.ProtocolLabel(node.Protocol),
 	}
 }
 
@@ -346,36 +318,19 @@ func (s *NodeService) SetActive(id uint) error {
 }
 
 func (s *NodeService) Delete(id uint) error {
-	err := s.repo.Delete(id)
-	if err == nil && s.cfg.ActiveNodeID() == id {
-		s.xraySvc.InvalidateActiveNodeCache()
-	}
-	return err
+	return s.repo.Delete(id)
 }
 
 func (s *NodeService) DeleteFailedNodesByFilter(filter model.NodeFilter) (int64, error) {
-	count, err := s.repo.DeleteByFilterAndLatency(filter, constants.LatencyTimeout)
-	if err == nil && count > 0 {
-		s.xraySvc.InvalidateActiveNodeCache()
-	}
-	return count, err
+	return s.repo.DeleteByFilterAndLatency(filter, constants.LatencyTimeout)
 }
 
 func (s *NodeService) GetTopNodes(limit int) ([]*model.Node, error) {
 	return s.repo.FindTopNodes(limit)
 }
 
-func (s *NodeService) Summary() (*NodeSummary, error) {
-	counts, err := s.repo.CountByLatencyStatus()
-	if err != nil {
-		return nil, err
-	}
-	return &NodeSummary{
-		All:       counts.All,
-		Available: counts.Available,
-		Pending:   counts.Pending,
-		Timeout:   counts.Timeout,
-	}, nil
+func (s *NodeService) Summary() (*model.NodeSummary, error) {
+	return s.repo.CountByLatencyStatus()
 }
 
 func (s *NodeService) GetProtocols() []ProtocolOption {

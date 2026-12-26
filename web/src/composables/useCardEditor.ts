@@ -29,5 +29,5 @@ export function useCardEditor<TForm extends object>(initialForm: TForm) {
     resetForm()
   }
 
-  return { expandedKey, form, resetForm, startCreate, startEdit, cancelEdit }
+  return { expandedKey, form, startCreate, startEdit, cancelEdit }
 }
